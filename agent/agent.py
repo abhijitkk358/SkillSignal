@@ -1,0 +1,289 @@
+"""SkillSignal 4-tool agent loop with persistent user memory and groundedness enforcement."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from agent.tools import TOOL_SCHEMAS, execute_tool
+from app.config import get_settings
+from app.llm import call_llm_with_tools
+from app.models import Resume, UserMemory
+from app.schemas import ChatMessage, ChatResponse, ToolCallTrace
+from matching.rank import compute_skill_overlap
+
+
+def load_user_memory(db: Session, user_id: int) -> dict[str, Any]:
+    memory = db.execute(select(UserMemory).where(UserMemory.user_id == user_id)).scalar_one_or_none()
+    if memory is None:
+        return {}
+    return dict(memory.preferences or {})
+
+
+def _build_system_prompt(user_id: int, memory: dict[str, Any]) -> str:
+    mem_text = json.dumps(memory) if memory else "{}"
+    return (
+        f"You are SkillSignal, a career and job-matching assistant for user_id={user_id}.\n"
+        f"Saved user preferences (user_memory): {mem_text}\n"
+        "Rules:\n"
+        "1. Always apply saved user preferences (for example remote_only=true) when searching or matching jobs.\n"
+        "2. When the user states a persistent preference (e.g. 'remote only', 'salary >= 120k', 'prefer NYC'), "
+        "call save_preference(user_id, key, value) immediately.\n"
+        "3. GROUNDEDNESS RULE: Every job you mention in your final answer MUST come directly from a tool result "
+        "in this conversation, and MUST include its exact markdown link [Title at Company](url).\n"
+        "4. Never invent job titles, companies, salaries, or URLs."
+    )
+
+
+def _extract_jobs_from_tool_result(result: dict[str, Any]) -> list[dict[str, Any]]:
+    collected: list[dict[str, Any]] = []
+    for key in ("jobs", "matches", "one_skill_away_jobs"):
+        items = result.get(key)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and "job_id" in item and "url" in item:
+                    collected.append(item)
+    if isinstance(result.get("job"), dict) and "job_id" in result["job"]:
+        collected.append(result["job"])
+    return collected
+
+
+def _deterministic_agent_turn(
+    db: Session,
+    user_id: int,
+    message: str,
+    memory: dict[str, Any],
+) -> ChatResponse:
+    """Tool-calling fallback planner when LLM_PROVIDER=mock or no API key is configured."""
+    lower = message.lower()
+    traces: list[ToolCallTrace] = []
+    referenced_by_id: dict[int, dict[str, Any]] = {}
+    prefs = dict(memory)
+
+    if any(phrase in lower for phrase in ("remote only", "only remote", "prefer remote")):
+        res = execute_tool(db, "save_preference", {"user_id": user_id, "key": "remote_only", "value": True}, user_id)
+        prefs = res["preferences"]
+        traces.append(ToolCallTrace(tool="save_preference", arguments={"user_id": user_id, "key": "remote_only", "value": True}, result_summary=res["summary"]))
+
+    sal_match = re.search(r"(?:min(?:imum)?\s*salary|at least|>=?)\s*\$?\s*(\d{2,3})\s*k", lower)
+    if sal_match:
+        sal_val = int(sal_match.group(1)) * 1000
+        res = execute_tool(db, "save_preference", {"user_id": user_id, "key": "salary_min", "value": sal_val}, user_id)
+        prefs = res["preferences"]
+        traces.append(ToolCallTrace(tool="save_preference", arguments={"user_id": user_id, "key": "salary_min", "value": sal_val}, result_summary=res["summary"]))
+
+    remote_filter: bool | None = True if (prefs.get("remote_only") or "remote" in lower) else None
+    salary_filter: int | None = int(prefs["salary_min"]) if "salary_min" in prefs else None
+
+    job_id_match = re.search(r"job\s*#?\s*(\d+)", lower)
+    if "skill gap" in lower and job_id_match:
+        jid = int(job_id_match.group(1))
+        gap_res = execute_tool(db, "skill_gap", {"user_id": user_id, "job_id": jid}, user_id)
+        traces.append(ToolCallTrace(tool="skill_gap", arguments={"user_id": user_id, "job_id": jid}, result_summary=f"missing={gap_res.get('missing_skills', [])}"))
+        for item in _extract_jobs_from_tool_result(gap_res):
+            referenced_by_id[int(item["job_id"])] = item
+        if "error" in gap_res:
+            return ChatResponse(user_id=user_id, answer=gap_res["error"], tool_calls=traces, referenced_jobs=[], memory=prefs)
+        j = gap_res["job"]
+        ans = (
+            f"Skill gap for [{j['title']} at {j['company']}]({j['url']}): "
+            f"matched `{', '.join(gap_res['matched_skills']) or 'none'}`, "
+            f"missing `{', '.join(gap_res['missing_skills']) or 'none'}` "
+            f"(overlap {gap_res['overlap_score']:.0%})."
+        )
+        return ChatResponse(user_id=user_id, answer=ans, tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs)
+
+    wants_one_skill = "one skill away" in lower or "1 skill away" in lower or "missing one skill" in lower
+    wants_resume_match = any(k in lower for k in ("resume", "match me", "for me", "my skills")) or wants_one_skill
+
+    resume = db.execute(
+        select(Resume).where(Resume.user_id == user_id).order_by(Resume.id.desc()).limit(1)
+    ).scalar_one_or_none()
+
+    lines: list[str] = []
+    if prefs.get("remote_only"):
+        lines.append("Applying your saved preference: **remote only**.")
+
+    if wants_resume_match and resume is not None:
+        match_args: dict[str, Any] = {"user_id": user_id}
+        if remote_filter is not None:
+            match_args["remote"] = remote_filter
+        if salary_filter is not None:
+            match_args["salary_min"] = salary_filter
+
+        m_res = execute_tool(db, "match_resume", match_args, user_id)
+        traces.append(
+            ToolCallTrace(
+                tool="match_resume",
+                arguments=match_args,
+                result_summary=f"matches={len(m_res.get('matches', []))}, one_skill_away={len(m_res.get('one_skill_away_jobs', []))}",
+            )
+        )
+        for item in _extract_jobs_from_tool_result(m_res):
+            referenced_by_id[int(item["job_id"])] = item
+
+        query_terms = [w for w in ("python", "sql", "fastapi", "react", "pytorch", "kubernetes", "aws", "ml", "data", "backend", "frontend", "devops") if w in lower]
+        if query_terms:
+            search_args = {"query": " ".join(query_terms), "filters": {k: v for k, v in {"remote": remote_filter, "salary_min": salary_filter}.items() if v is not None}}
+            s_res = execute_tool(db, "search_jobs", search_args, user_id)
+            traces.append(ToolCallTrace(tool="search_jobs", arguments=search_args, result_summary=f"count={s_res.get('count', 0)}"))
+            r_skills = list((resume.parsed or {}).get("skills") or [])
+            candidates_for_osa: list[dict[str, Any]] = []
+            for j in s_res.get("jobs", []):
+                _, matched, missing = compute_skill_overlap(r_skills, j.get("skills", []))
+                enriched = {**j, "matched_skills": matched, "missing_skills": missing, "one_skill_away": missing[0] if len(missing) == 1 else None}
+                referenced_by_id[int(j["job_id"])] = enriched
+                candidates_for_osa.append(enriched)
+
+            if wants_one_skill:
+                osa = [c for c in candidates_for_osa if c.get("one_skill_away")]
+                if not osa:
+                    osa = m_res.get("one_skill_away_jobs", [])
+                if osa:
+                    lines.append("Here are roles where you are **one skill away**:")
+                    for j in osa[:5]:
+                        lines.append(f"- [{j['title']} at {j['company']}]({j['url']}) — missing only `{j['one_skill_away']}`")
+                    return ChatResponse(user_id=user_id, answer="\n".join(lines), tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs)
+
+        target_list = m_res.get("one_skill_away_jobs", []) if wants_one_skill else m_res.get("matches", [])
+        if target_list:
+            heading = "Roles where you are **one skill away**:" if wants_one_skill else "Top matched roles for your resume:"
+            lines.append(heading)
+            for j in target_list[:5]:
+                extra = f" — missing `{j['one_skill_away']}`" if j.get("one_skill_away") else f" — score `{j.get('final_score', 0):.2f}`"
+                lines.append(f"- [{j['title']} at {j['company']}]({j['url']}){extra}")
+        else:
+            lines.append("No matching jobs found with those exact constraints.")
+        return ChatResponse(user_id=user_id, answer="\n".join(lines), tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs)
+
+    filters_dict: dict[str, Any] = {}
+    if remote_filter is not None:
+        filters_dict["remote"] = remote_filter
+    if salary_filter is not None:
+        filters_dict["salary_min"] = salary_filter
+
+    s_args = {"query": message, "filters": filters_dict}
+    s_res = execute_tool(db, "search_jobs", s_args, user_id)
+    traces.append(ToolCallTrace(tool="search_jobs", arguments=s_args, result_summary=f"count={s_res.get('count', 0)}"))
+    for item in _extract_jobs_from_tool_result(s_res):
+        referenced_by_id[int(item["job_id"])] = item
+
+    jobs = s_res.get("jobs", [])
+    if jobs:
+        lines.append("Here are the top matching jobs from the live index:")
+        for j in jobs[:5]:
+            loc = "Remote" if j.get("remote") else (j.get("location") or "Unspecified")
+            lines.append(f"- [{j['title']} at {j['company']}]({j['url']}) ({loc})")
+    else:
+        if traces and traces[0].tool == "save_preference":
+            lines.append("Saved your preference.")
+        else:
+            lines.append("I searched the job index and found no active jobs matching your criteria.")
+
+    return ChatResponse(
+        user_id=user_id,
+        answer="\n".join(lines),
+        tool_calls=traces,
+        referenced_jobs=list(referenced_by_id.values()),
+        memory=prefs,
+    )
+
+
+def run_agent_chat(
+    db: Session,
+    user_id: int,
+    message: str,
+    history: list[ChatMessage] | None = None,
+    max_steps: int = 5,
+) -> ChatResponse:
+    """Run the SkillSignal agent tool-calling loop (up to 5 steps) with user_memory."""
+    settings = get_settings()
+    memory = load_user_memory(db, user_id)
+
+    if settings.llm_provider == "mock" or not settings.llm_api_key:
+        return _deterministic_agent_turn(db=db, user_id=user_id, message=message, memory=memory)
+
+    system_prompt = _build_system_prompt(user_id, memory)
+    messages: list[dict[str, Any]] = [
+        {"role": m.role, "content": m.content} for m in (history or [])
+    ]
+    messages.append({"role": "user", "content": message})
+
+    traces: list[ToolCallTrace] = []
+    referenced_by_id: dict[int, dict[str, Any]] = {}
+    final_answer = ""
+
+    for _ in range(max_steps):
+        resp = call_llm_with_tools(messages=messages, tools=TOOL_SCHEMAS, system_prompt=system_prompt)
+        if not resp.tool_calls:
+            final_answer = resp.content.strip()
+            break
+
+        if settings.llm_provider == "anthropic":
+            assistant_blocks: list[dict[str, Any]] = []
+            if resp.content:
+                assistant_blocks.append({"type": "text", "text": resp.content})
+            for tc in resp.tool_calls:
+                assistant_blocks.append({"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments})
+            messages.append({"role": "assistant", "content": assistant_blocks})
+
+            tool_results_blocks: list[dict[str, Any]] = []
+            for tc in resp.tool_calls:
+                result = execute_tool(db, tc.name, tc.arguments, default_user_id=user_id)
+                for item in _extract_jobs_from_tool_result(result):
+                    referenced_by_id[int(item["job_id"])] = item
+                traces.append(
+                    ToolCallTrace(
+                        tool=tc.name,
+                        arguments=tc.arguments,
+                        result_summary=json.dumps(result)[:200],
+                    )
+                )
+                tool_results_blocks.append(
+                    {"type": "tool_result", "tool_use_id": tc.id, "content": json.dumps(result)}
+                )
+            messages.append({"role": "user", "content": tool_results_blocks})
+        else:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": resp.content or None,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
+                        }
+                        for tc in resp.tool_calls
+                    ],
+                }
+            )
+            for tc in resp.tool_calls:
+                result = execute_tool(db, tc.name, tc.arguments, default_user_id=user_id)
+                for item in _extract_jobs_from_tool_result(result):
+                    referenced_by_id[int(item["job_id"])] = item
+                traces.append(
+                    ToolCallTrace(
+                        tool=tc.name,
+                        arguments=tc.arguments,
+                        result_summary=json.dumps(result)[:200],
+                    )
+                )
+                messages.append(
+                    {"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)}
+                )
+    else:
+        final_answer = "Reached the maximum tool-calling steps; please refine your query."
+
+    updated_memory = load_user_memory(db, user_id)
+    return ChatResponse(
+        user_id=user_id,
+        answer=final_answer,
+        tool_calls=traces,
+        referenced_jobs=list(referenced_by_id.values()),
+        memory=updated_memory,
+    )
