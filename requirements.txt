@@ -1,0 +1,19 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+sqlalchemy>=2.0.30
+psycopg[binary]>=3.2.0
+pgvector>=0.3.2
+pydantic>=2.7.0
+pydantic-settings>=2.3.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.9
+pypdf>=4.2.0
+httpx>=0.27.0
+openai>=1.35.0
+anthropic>=0.34.0
+numpy>=1.26.0
+streamlit>=1.38.0
+beautifulsoup4>=4.12.3
+pytest>=8.2.0
+# Optional local embeddings (set EMBEDDING_PROVIDER=sentence_transformers and EMBEDDING_DIM=384):
+# sentence-transformers>=3.0.0
