@@ -7,6 +7,8 @@ import math
 import re
 from functools import lru_cache
 
+from typing import Any
+
 import numpy as np
 
 from app.config import get_settings
@@ -59,24 +61,64 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     settings = get_settings()
     cleaned = [t.strip() or "empty" for t in texts]
 
-    if settings.embedding_provider == "openai" and settings.llm_api_key:
+    if settings.embedding_provider in ("openai", "openai_compatible"):
+        api_key = settings.embedding_api_key or settings.llm_api_key
+        if not api_key:
+            raise RuntimeError(
+                f"EMBEDDING_PROVIDER='{settings.embedding_provider}' requires EMBEDDING_API_KEY or LLM_API_KEY."
+            )
         from openai import OpenAI
 
-        client = OpenAI(api_key=settings.llm_api_key)
+        client_kwargs: dict[str, Any] = {"api_key": api_key}
+        base_url = settings.embedding_base_url or (
+            settings.llm_base_url if settings.embedding_provider == "openai_compatible" else ""
+        )
+        if base_url:
+            client_kwargs["base_url"] = base_url
+        client = OpenAI(**client_kwargs)
         all_vectors: list[list[float]] = []
         batch_size = 64
         for i in range(0, len(cleaned), batch_size):
             batch = [item[:8000] for item in cleaned[i : i + batch_size]]
             resp = client.embeddings.create(model=settings.embedding_model, input=batch)
-            all_vectors.extend([item.embedding for item in resp.data])
+            for item in resp.data:
+                vec = list(item.embedding)
+                if len(vec) != settings.embedding_dim:
+                    raise ValueError(
+                        f"Embedding dimension mismatch: configured EMBEDDING_DIM={settings.embedding_dim}, "
+                        f"but provider '{settings.embedding_provider}' model '{settings.embedding_model}' "
+                        f"returned {len(vec)} dimensions."
+                    )
+                all_vectors.append(vec)
         return all_vectors
 
     if settings.embedding_provider == "sentence_transformers":
         model = _get_st_model(settings.embedding_model)
         arr = model.encode(cleaned, normalize_embeddings=True)
-        return [row.tolist() for row in arr]
+        vectors = [row.tolist() for row in arr]
+        if vectors and len(vectors[0]) != settings.embedding_dim:
+            raise ValueError(
+                f"Embedding dimension mismatch: configured EMBEDDING_DIM={settings.embedding_dim}, "
+                f"but sentence-transformers model '{settings.embedding_model}' returned {len(vectors[0])} dimensions."
+            )
+        return vectors
 
     return [_local_embed(t, settings.embedding_dim) for t in cleaned]
+
+
+def validate_embedding_dimension() -> int:
+    """Verify configured EMBEDDING_DIM matches actual vector length returned by active embedding provider."""
+    settings = get_settings()
+    if settings.embedding_provider == "local":
+        return settings.embedding_dim
+    probe = embed_text("dimension validation probe")
+    if len(probe) != settings.embedding_dim:
+        raise ValueError(
+            f"Embedding dimension mismatch: configured EMBEDDING_DIM={settings.embedding_dim}, "
+            f"but provider '{settings.embedding_provider}' model '{settings.embedding_model}' "
+            f"returned {len(probe)} dimensions."
+        )
+    return len(probe)
 
 
 def embed_text(text: str) -> list[float]:

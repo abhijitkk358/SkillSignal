@@ -158,21 +158,69 @@ def _strip_json_fences(raw: str) -> str:
     return cleaned.strip()
 
 
-def _call_openai_json(prompt: str, system_prompt: str, schema: dict[str, Any], api_key: str, model: str) -> str:
+_UNSUPPORTED_RESPONSE_FORMAT: set[tuple[str, str]] = set()
+
+
+def _is_unsupported_param_error(exc: Exception, param_name: str) -> bool:
+    status = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    if param_name in msg:
+        return True
+    return status in (400, 422) and ("not supported" in msg or "unsupported" in msg or "unknown" in msg)
+
+
+def _call_openai_json(
+    prompt: str,
+    system_prompt: str,
+    schema: dict[str, Any],
+    api_key: str,
+    model: str,
+    base_url: str | None = None,
+) -> str:
     from openai import OpenAI
 
-    client = OpenAI(api_key=api_key)
-    response = client.chat.completions.create(
-        model=model,
-        temperature=0,
-        response_format={"type": "json_object"},
-        messages=[
+    resolved_base = base_url if base_url is not None else (get_settings().llm_base_url or None)
+    client_kwargs: dict[str, Any] = {"api_key": api_key}
+    if resolved_base:
+        client_kwargs["base_url"] = resolved_base
+    client = OpenAI(**client_kwargs)
+    cache_key = (resolved_base or "", model)
+
+    if cache_key not in _UNSUPPORTED_RESPONSE_FORMAT:
+        messages = [
             {
                 "role": "system",
                 "content": f"{system_prompt}\nReturn ONLY valid JSON matching this schema:\n{json.dumps(schema)}",
             },
             {"role": "user", "content": prompt},
-        ],
+        ]
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                temperature=0,
+                response_format={"type": "json_object"},
+                messages=messages,
+            )
+            return response.choices[0].message.content or "{}"
+        except Exception as exc:
+            if not _is_unsupported_param_error(exc, "response_format"):
+                raise
+            _UNSUPPORTED_RESPONSE_FORMAT.add(cache_key)
+
+    fallback_messages = [
+        {
+            "role": "system",
+            "content": (
+                f"{system_prompt}\nRespond with raw JSON ONLY (no markdown fences or extra prose) "
+                f"matching this schema:\n{json.dumps(schema)}"
+            ),
+        },
+        {"role": "user", "content": prompt},
+    ]
+    response = client.chat.completions.create(
+        model=model,
+        temperature=0,
+        messages=fallback_messages,
     )
     return response.choices[0].message.content or "{}"
 
@@ -295,18 +343,64 @@ def call_llm_with_tools(
 
     from openai import OpenAI
 
-    client = OpenAI(api_key=settings.llm_api_key)
+    client_kwargs: dict[str, Any] = {"api_key": settings.llm_api_key}
+    if settings.llm_base_url:
+        client_kwargs["base_url"] = settings.llm_base_url
+    client = OpenAI(**client_kwargs)
     full_messages = [{"role": "system", "content": system_prompt}, *messages]
-    response = client.chat.completions.create(
-        model=settings.llm_model,
-        messages=full_messages,
-        tools=tools,
-        tool_choice="auto",
-        temperature=0.2,
-    )
+    try:
+        response = client.chat.completions.create(
+            model=settings.llm_model,
+            messages=full_messages,
+            tools=tools,
+            tool_choice="auto",
+            temperature=0.2,
+        )
+    except Exception as exc:
+        if not (_is_unsupported_param_error(exc, "tools") or _is_unsupported_param_error(exc, "tool_choice")):
+            raise
+        tool_guide = json.dumps(
+            [{"name": t["function"]["name"], "parameters": t["function"]["parameters"]} for t in tools]
+        )
+        prompt_messages = [
+            {
+                "role": "system",
+                "content": (
+                    f"{system_prompt}\n\nAvailable tools: {tool_guide}\n"
+                    'To call a tool, respond ONLY with JSON: {"tool_call": {"name": "...", "arguments": {...}}}. '
+                    "Otherwise respond normally with your final answer."
+                ),
+            },
+            *messages,
+        ]
+        response = client.chat.completions.create(
+            model=settings.llm_model,
+            messages=prompt_messages,
+            temperature=0.2,
+        )
+        raw_content = (response.choices[0].message.content or "").strip()
+        try:
+            payload = json.loads(_strip_json_fences(raw_content))
+            if isinstance(payload, dict) and isinstance(payload.get("tool_call"), dict):
+                tc_obj = payload["tool_call"]
+                return LLMToolResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call_fallback_1",
+                            name=str(tc_obj.get("name", "")),
+                            arguments=dict(tc_obj.get("arguments") or {}),
+                        )
+                    ],
+                )
+        except (json.JSONDecodeError, ValueError, TypeError):
+            pass
+        return LLMToolResponse(content=raw_content, tool_calls=[])
+
     msg = response.choices[0].message
     parsed_calls: list[ToolCallRequest] = []
     for tc in msg.tool_calls or []:
-        args = json.loads(tc.function.arguments or "{}")
+        raw_args = tc.function.arguments
+        args = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
         parsed_calls.append(ToolCallRequest(id=tc.id, name=tc.function.name, arguments=args))
     return LLMToolResponse(content=msg.content or "", tool_calls=parsed_calls)

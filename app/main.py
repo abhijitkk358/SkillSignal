@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import io
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 from agent.agent import run_agent_chat
 from app.config import get_settings
 from app.db import check_db_health, get_db, init_db
-from app.embeddings import embed_text
+from app.embeddings import embed_text, validate_embedding_dimension
 from app.limits import rate_limiter
 from app.llm import parse_structured
 from app.models import Feedback, Job, Resume, User
@@ -33,9 +34,22 @@ from matching.rank import match_user_resume
 from matching.search import SearchFilters
 
 
+logger = logging.getLogger("skillsignal")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings = get_settings()
+    logger.info(
+        "SkillSignal startup: llm_provider=%s llm_model=%s embedding_provider=%s embedding_model=%s embedding_dim=%d",
+        settings.llm_provider,
+        settings.llm_model,
+        settings.embedding_provider,
+        settings.embedding_model,
+        settings.embedding_dim,
+    )
     init_db()
+    validate_embedding_dimension()
     yield
 
 
