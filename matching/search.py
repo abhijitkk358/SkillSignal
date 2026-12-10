@@ -102,24 +102,40 @@ def _postgres_vector_top_k(
     return [row[0] for row in db.execute(stmt).all()]
 
 
+def _build_or_tsquery(query: str, max_terms: int = 30) -> str:
+    """Build a safe OR-joined tsquery string from query text, capped at max_terms."""
+    if not query or not query.strip():
+        return ""
+    seen: set[str] = set()
+    terms: list[str] = []
+    for tok in _tokenize(query):
+        cleaned = re.sub(r"\.{2,}", ".", re.sub(r"[^a-z0-9.]", "", tok)).strip(".")
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        terms.append(cleaned)
+        if len(terms) >= max_terms:
+            break
+    return " | ".join(terms)
+
+
 def _postgres_fts_top_k(
     db: Session,
     query: str,
     filters: SearchFilters | None,
     limit: int = 50,
 ) -> list[int]:
-    if not query.strip():
+    ts_query_str = _build_or_tsquery(query)
+    if not ts_query_str:
         return []
     clauses = _build_sql_filters(filters)
-    ts_query = text("websearch_to_tsquery('english', :q)").bindparams(q=query)
     stmt = (
         select(Job.id)
         .where(and_(*clauses, Job.tsv.is_not(None)))
-        .where(text("tsv @@ websearch_to_tsquery('english', :q)").bindparams(q=query))
-        .order_by(text("ts_rank_cd(tsv, websearch_to_tsquery('english', :q)) DESC").bindparams(q=query))
+        .where(text("tsv @@ to_tsquery('english', :q)").bindparams(q=ts_query_str))
+        .order_by(text("ts_rank_cd(tsv, to_tsquery('english', :q)) DESC").bindparams(q=ts_query_str))
         .limit(limit)
     )
-    _ = ts_query
     return [row[0] for row in db.execute(stmt).all()]
 
 
