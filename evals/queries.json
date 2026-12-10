@@ -1,0 +1,31 @@
+[
+  {
+    "id": "q1_backend_python_fresher",
+    "text": "Backend Python developer fresher skilled in Python, FastAPI, PostgreSQL, SQL, Docker, and Git looking for remote entry-level API roles",
+    "filters": {
+      "remote": true
+    }
+  },
+  {
+    "id": "q2_data_intern",
+    "text": "Data engineering intern experienced with Python, SQL, Pandas, dbt, BigQuery, and Airflow ETL pipelines",
+    "filters": {}
+  },
+  {
+    "id": "q3_ml_rag_intern",
+    "text": "Machine learning intern working with PyTorch, scikit-learn, LLM evaluation, retrieval-augmented generation (RAG), and FastAPI",
+    "filters": {}
+  },
+  {
+    "id": "q4_frontend_ts_react",
+    "text": "Frontend engineer building web applications with TypeScript, React, Next.js, GraphQL, HTML, and CSS",
+    "filters": {
+      "remote": true
+    }
+  },
+  {
+    "id": "q5_devops_k8s",
+    "text": "DevOps and infrastructure engineer managing Docker, Kubernetes, Terraform, AWS, Linux, and Prometheus monitoring",
+    "filters": {}
+  }
+]

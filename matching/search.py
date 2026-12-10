@@ -5,11 +5,26 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from sqlalchemy import and_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.embeddings import cosine_similarity, embed_text
 from app.models import Job
+
+
+INDIA_OR_REMOTE_KEYWORDS: tuple[str, ...] = (
+    "india",
+    "bengaluru",
+    "bangalore",
+    "pune",
+    "hyderabad",
+    "mumbai",
+    "delhi",
+    "gurugram",
+    "noida",
+    "chennai",
+    "remote",
+)
 
 
 @dataclass
@@ -18,6 +33,8 @@ class SearchFilters:
     location: str | None = None
     salary_min: int | None = None
     seniority: str | None = None
+    seniorities: list[str] | None = None
+    india_or_remote: bool = False
 
 
 @dataclass
@@ -83,6 +100,13 @@ def _build_sql_filters(filters: SearchFilters | None):
         )
     if filters.seniority:
         clauses.append(Job.seniority == filters.seniority.strip().lower())
+    if filters.seniorities:
+        norm_levels = [s.strip().lower() for s in filters.seniorities if s and s.strip()]
+        if norm_levels:
+            clauses.append(Job.seniority.in_(norm_levels))
+    if filters.india_or_remote:
+        loc_clauses = [Job.location.ilike(f"%{kw}%") for kw in INDIA_OR_REMOTE_KEYWORDS]
+        clauses.append(or_(Job.remote.is_(True), *loc_clauses))
     return clauses
 
 
@@ -149,12 +173,16 @@ def hybrid_search(
     mode: str = "hybrid",
 ) -> list[SearchCandidate]:
     """Run vector + full-text search (top 50 each), merge via RRF, and return filtered jobs."""
-    q_vec = query_embedding if query_embedding is not None else embed_text(query or "software engineer")
+    q_vec = (
+        query_embedding
+        if query_embedding is not None
+        else (embed_text(query or "software engineer") if mode in ("hybrid", "vector") else [])
+    )
     is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
 
     if is_pg:
-        vector_ids = _postgres_vector_top_k(db, q_vec, filters, limit=candidate_pool)
-        fts_ids = _postgres_fts_top_k(db, query, filters, limit=candidate_pool) if mode == "hybrid" else []
+        vector_ids = _postgres_vector_top_k(db, q_vec, filters, limit=candidate_pool) if mode in ("hybrid", "vector") else []
+        fts_ids = _postgres_fts_top_k(db, query, filters, limit=candidate_pool) if mode in ("hybrid", "fts") else []
         rrf_scores = reciprocal_rank_fusion(vector_ids, fts_ids, mode=mode)
         if not rrf_scores:
             return []
