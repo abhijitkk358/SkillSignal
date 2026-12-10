@@ -57,6 +57,14 @@ def init_db() -> None:
         with engine.begin() as conn:
             conn.execute(
                 text(
+                    "ALTER TABLE jobs "
+                    "ALTER COLUMN title TYPE TEXT, "
+                    "ALTER COLUMN location TYPE TEXT, "
+                    "ALTER COLUMN url TYPE TEXT;"
+                )
+            )
+            conn.execute(
+                text(
                     "CREATE INDEX IF NOT EXISTS ix_jobs_embedding_hnsw "
                     "ON jobs USING hnsw (embedding vector_cosine_ops);"
                 )

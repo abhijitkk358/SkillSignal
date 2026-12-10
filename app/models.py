@@ -88,6 +88,7 @@ class EmbeddingType(types.TypeDecorator):
 
     impl = Text
     cache_ok = True
+    comparator_factory = Vector.comparator_factory
 
     def __init__(self, dim: int | None = None):
         super().__init__()
@@ -132,16 +133,16 @@ class Job(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     source: Mapped[str] = mapped_column(String(64), nullable=False)
     external_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
     company: Mapped[str] = mapped_column(String(255), nullable=False)
-    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    location: Mapped[str | None] = mapped_column(Text, nullable=True)
     remote: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     seniority: Mapped[str | None] = mapped_column(String(64), nullable=True)
     skills: Mapped[list[str]] = mapped_column(StringListType, default=list, nullable=False)
     salary_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
     salary_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
     description: Mapped[str] = mapped_column(Text, nullable=False)
-    url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     embedding: Mapped[list[float] | None] = mapped_column(EmbeddingType(), nullable=True)
