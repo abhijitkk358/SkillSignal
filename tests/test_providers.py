@@ -1,0 +1,190 @@
+"""Tests for P8: openai_compatible providers, response_format fallback, hosted embeddings, and startup validation."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+import openai
+import pytest
+from fastapi.testclient import TestClient
+
+from agent.tools import TOOL_SCHEMAS
+from app.config import clear_settings_cache
+from app.db import reset_db_engine
+from app.embeddings import embed_texts, validate_embedding_dimension
+from app.limits import reset_limits
+from app.llm import _UNSUPPORTED_RESPONSE_FORMAT, call_llm_with_tools, parse_structured
+from app.main import app
+from app.schemas import JobParsed
+
+
+class _FakeBadRequestError(Exception):
+    status_code = 400
+
+
+def _reset_env(monkeypatch, tmp_path: Path, **env: str):
+    db_file = tmp_path / "test_p8.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("EMBEDDING_BASE_URL", raising=False)
+    monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    clear_settings_cache()
+    reset_db_engine()
+    reset_limits()
+    _UNSUPPORTED_RESPONSE_FORMAT.clear()
+
+
+def test_openai_compatible_json_and_response_format_fallback(monkeypatch, tmp_path: Path):
+    _reset_env(
+        monkeypatch,
+        tmp_path,
+        LLM_PROVIDER="openai_compatible",
+        LLM_BASE_URL="https://api.groq.com/openai/v1",
+        LLM_MODEL="llama-3.3-70b-versatile",
+        LLM_API_KEY="groq-secret-key",
+        EMBEDDING_PROVIDER="local",
+        EMBEDDING_DIM="384",
+    )
+
+    seen_init: list[dict] = []
+    calls: list[dict] = []
+    responses = [
+        _FakeBadRequestError("response_format is not supported for this model"),
+        "not json yet",
+        '{"title": "Backend Engineer", "skills": ["Python", "SQL"], "seniority": "mid", "remote": true}',
+    ]
+
+    class _FakeCompletions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            nxt = responses.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=nxt, tool_calls=[]))])
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs):
+            seen_init.append(kwargs)
+            self.chat = SimpleNamespace(completions=_FakeCompletions())
+
+    monkeypatch.setattr(openai, "OpenAI", _FakeOpenAI)
+
+    parsed = parse_structured("Backend Engineer with Python and SQL", JobParsed, max_retries=2)
+    assert parsed.title == "Backend Engineer"
+    assert parsed.skills == ["python", "sql"]
+    assert seen_init[0]["base_url"] == "https://api.groq.com/openai/v1"
+    assert seen_init[0]["api_key"] == "groq-secret-key"
+    assert "response_format" in calls[0]
+    assert "response_format" not in calls[1]
+    assert "response_format" not in calls[2]
+
+
+def test_openai_compatible_tool_calling_and_fallback(monkeypatch, tmp_path: Path):
+    _reset_env(
+        monkeypatch,
+        tmp_path,
+        LLM_PROVIDER="openai_compatible",
+        LLM_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai/",
+        LLM_MODEL="gemini-2.5-flash",
+        LLM_API_KEY="gemini-secret-key",
+        EMBEDDING_PROVIDER="local",
+        EMBEDDING_DIM="384",
+    )
+
+    seen_init: list[dict] = []
+    calls: list[dict] = []
+
+    class _FakeCompletions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if "tools" in kwargs:
+                raise _FakeBadRequestError("tools parameter is not supported")
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content='{"tool_call": {"name": "search_jobs", "arguments": {"query": "python"}}}',
+                            tool_calls=[],
+                        )
+                    )
+                ]
+            )
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs):
+            seen_init.append(kwargs)
+            self.chat = SimpleNamespace(completions=_FakeCompletions())
+
+    monkeypatch.setattr(openai, "OpenAI", _FakeOpenAI)
+
+    res = call_llm_with_tools(
+        messages=[{"role": "user", "content": "find python jobs"}],
+        tools=TOOL_SCHEMAS,
+        system_prompt="You are SkillSignal.",
+    )
+    assert seen_init[0]["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert len(res.tool_calls) == 1
+    assert res.tool_calls[0].name == "search_jobs"
+    assert res.tool_calls[0].arguments == {"query": "python"}
+    assert "tools" in calls[0]
+    assert "tools" not in calls[1]
+
+
+def test_hosted_embeddings_and_startup_dimension_validation_and_log(monkeypatch, tmp_path: Path, caplog):
+    secret_key = "super-secret-embedding-key"
+    _reset_env(
+        monkeypatch,
+        tmp_path,
+        LLM_PROVIDER="mock",
+        LLM_MODEL="mock-model",
+        EMBEDDING_PROVIDER="openai_compatible",
+        EMBEDDING_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai/",
+        EMBEDDING_API_KEY=secret_key,
+        EMBEDDING_MODEL="text-embedding-004",
+        EMBEDDING_DIM="768",
+    )
+
+    seen_init: list[dict] = []
+    returned_dim = {"n": 768}
+
+    class _FakeEmbeddings:
+        def create(self, model, input):
+            return SimpleNamespace(
+                data=[SimpleNamespace(embedding=[0.1] * returned_dim["n"]) for _ in input]
+            )
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs):
+            seen_init.append(kwargs)
+            self.embeddings = _FakeEmbeddings()
+
+    monkeypatch.setattr(openai, "OpenAI", _FakeOpenAI)
+
+    vecs = embed_texts(["hello world"])
+    assert len(vecs) == 1 and len(vecs[0]) == 768
+    assert seen_init[0]["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert seen_init[0]["api_key"] == secret_key
+
+    # Startup succeeds and logs provider, model, and dim without leaking secrets
+    caplog.set_level(logging.INFO, logger="skillsignal")
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+
+    startup_logs = [rec.message for rec in caplog.records if "SkillSignal startup:" in rec.message]
+    assert len(startup_logs) >= 1
+    assert "embedding_provider=openai_compatible" in startup_logs[-1]
+    assert "embedding_model=text-embedding-004" in startup_logs[-1]
+    assert "embedding_dim=768" in startup_logs[-1]
+    assert secret_key not in startup_logs[-1]
+
+    # Dimension mismatch fails loudly at startup / validation
+    returned_dim["n"] = 1536
+    with pytest.raises(ValueError, match="Embedding dimension mismatch"):
+        validate_embedding_dimension()
+    with pytest.raises(ValueError, match="Embedding dimension mismatch"):
+        with TestClient(app):
+            pass
