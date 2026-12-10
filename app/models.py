@@ -163,6 +163,7 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     resumes: Mapped[list[Resume]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    feedbacks: Mapped[list[Feedback]] = relationship(back_populates="user", cascade="all, delete-orphan")
     memory: Mapped[UserMemory | None] = relationship(back_populates="user", uselist=False, cascade="all, delete-orphan")
 
 
@@ -187,6 +188,8 @@ class Feedback(Base):
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
     signal: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="feedbacks")
 
     __table_args__ = (
         UniqueConstraint("user_id", "job_id", name="uq_feedback_user_job"),

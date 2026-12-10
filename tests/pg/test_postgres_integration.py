@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import select, text
 
 from app.embeddings import embed_text
-from app.models import Job, Resume, User
+from app.models import Feedback, Job, Resume, User, UserMemory
 from ingestion.run import run_ingestion
 from ingestion.sources import FetchResult, JobSource, RawJob
 from matching.rank import match_user_resume
@@ -222,3 +222,40 @@ def test_pg_match_user_resume_with_filters(pg_db):
     assert match.remote is True
     assert match.salary_max >= 130000
     assert match.one_skill_away == "kubernetes"
+
+
+def test_pg_delete_user_cascades(pg_db):
+    _seed_sample_jobs(pg_db)
+    job = pg_db.execute(select(Job).limit(1)).scalar_one()
+
+    u1 = User(name="pg-delete-1")
+    u2 = User(name="pg-keep-2")
+    pg_db.add_all([u1, u2])
+    pg_db.flush()
+
+    for u in (u1, u2):
+        pg_db.add(
+            Resume(
+                user_id=u.id,
+                raw_text="Python SQL",
+                parsed={"skills": ["python", "sql"], "years_experience": 1.0, "roles": ["Backend"], "preferred_locations": ["Remote"]},
+                embedding=embed_text("Python SQL"),
+            )
+        )
+        pg_db.add(Feedback(user_id=u.id, job_id=job.id, signal=1))
+        pg_db.add(UserMemory(user_id=u.id, preferences={"remote_only": True}, summary="remote_only: True"))
+    pg_db.commit()
+
+    u1_id, u2_id = u1.id, u2.id
+    pg_db.delete(u1)
+    pg_db.commit()
+
+    assert pg_db.get(User, u1_id) is None
+    assert pg_db.execute(select(Resume).where(Resume.user_id == u1_id)).scalars().all() == []
+    assert pg_db.execute(select(Feedback).where(Feedback.user_id == u1_id)).scalars().all() == []
+    assert pg_db.execute(select(UserMemory).where(UserMemory.user_id == u1_id)).scalars().all() == []
+
+    assert pg_db.get(User, u2_id) is not None
+    assert len(pg_db.execute(select(Resume).where(Resume.user_id == u2_id)).scalars().all()) == 1
+    assert len(pg_db.execute(select(Feedback).where(Feedback.user_id == u2_id)).scalars().all()) == 1
+    assert len(pg_db.execute(select(UserMemory).where(UserMemory.user_id == u2_id)).scalars().all()) == 1
