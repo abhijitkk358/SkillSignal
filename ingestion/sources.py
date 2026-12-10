@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 import httpx
 from bs4 import BeautifulSoup
 
+from app.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 GREENHOUSE_COMPANIES: list[str] = [
@@ -27,13 +29,18 @@ GREENHOUSE_COMPANIES: list[str] = [
     "coinbase",
     "robinhood",
     "reddit",
+    "gitlab",
+    "canonical",
+    "mixpanel",
+    "twitch",
 ]
 
 LEVER_COMPANIES: list[str] = [
     "palantir",
-    "spotify",
     "zoox",
-    "lever",
+    "paytm",
+    "meesho",
+    "cred",
 ]
 
 
@@ -118,6 +125,8 @@ class GreenhouseSource(JobSource):
                     url=item.get("absolute_url") or "",
                 )
             )
+        if not jobs:
+            logger.warning("Greenhouse %s returned 0 jobs; skipping", self.company)
         return FetchResult(jobs=jobs, ok=True)
 
 
@@ -171,6 +180,8 @@ class LeverSource(JobSource):
                     url=item.get("hostedUrl") or "",
                 )
             )
+        if not jobs:
+            logger.warning("Lever %s returned 0 jobs; skipping", self.company)
         return FetchResult(jobs=jobs, ok=True)
 
 
@@ -214,11 +225,16 @@ class RemotiveSource(JobSource):
                     url=item.get("url") or "",
                 )
             )
+        if not jobs:
+            logger.warning("Remotive returned 0 jobs; skipping")
         return FetchResult(jobs=jobs, ok=True)
 
 
 def build_default_sources() -> list[JobSource]:
-    sources: list[JobSource] = [GreenhouseSource(c) for c in GREENHOUSE_COMPANIES]
-    sources.extend(LeverSource(c) for c in LEVER_COMPANIES)
+    settings = get_settings()
+    gh_slugs = list(dict.fromkeys([*GREENHOUSE_COMPANIES, *settings.extra_greenhouse_companies]))
+    lv_slugs = list(dict.fromkeys([*LEVER_COMPANIES, *settings.extra_lever_companies]))
+    sources: list[JobSource] = [GreenhouseSource(c) for c in gh_slugs]
+    sources.extend(LeverSource(c) for c in lv_slugs)
     sources.append(RemotiveSource(limit=150))
     return sources

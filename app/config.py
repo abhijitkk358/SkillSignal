@@ -32,6 +32,14 @@ class Settings:
     rate_limit_resume_per_hour: int = 5
     rate_limit_guest_per_hour: int = 10
     max_llm_calls_per_day: int = 200
+    extra_greenhouse_companies: tuple[str, ...] = ()
+    extra_lever_companies: tuple[str, ...] = ()
+    cors_origins: tuple[str, ...] = ("*",)
+
+
+def _parse_csv_env(name: str) -> tuple[str, ...]:
+    raw = os.getenv(name, "")
+    return tuple(item.strip().lower() for item in raw.split(",") if item.strip())
 
 
 @lru_cache(maxsize=1)
@@ -99,6 +107,9 @@ def get_settings() -> Settings:
         rate_limit_resume_per_hour=int(os.getenv("RATE_LIMIT_RESUME_PER_HOUR", "5")),
         rate_limit_guest_per_hour=int(os.getenv("RATE_LIMIT_GUEST_PER_HOUR", "10")),
         max_llm_calls_per_day=int(os.getenv("MAX_LLM_CALLS_PER_DAY", "200")),
+        extra_greenhouse_companies=_parse_csv_env("EXTRA_GREENHOUSE_COMPANIES"),
+        extra_lever_companies=_parse_csv_env("EXTRA_LEVER_COMPANIES"),
+        cors_origins=_parse_csv_env("CORS_ORIGINS") or ("*",),
     )
 
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,6 +20,16 @@ from matching.search import SearchCandidate, SearchFilters, hybrid_search
 class RankedJobResult:
     matches: list[JobMatchItem]
     one_skill_away_jobs: list[JobMatchItem]
+
+
+def top_skills_to_learn(matches: list[JobMatchItem], top_n: int = 3) -> list[dict[str, Any]]:
+    """Return the most frequent missing skills across a list of matched jobs."""
+    counts: Counter[str] = Counter()
+    for item in matches:
+        for skill in set(item.missing_skills or []):
+            counts[skill] += 1
+    ranked = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))[:top_n]
+    return [{"skill": skill, "count": count} for skill, count in ranked]
 
 
 def compute_skill_overlap(resume_skills: list[str], job_skills: list[str]) -> tuple[float, list[str], list[str]]:

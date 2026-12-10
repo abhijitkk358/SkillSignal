@@ -8,16 +8,18 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pypdf import PdfReader
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from agent.agent import run_agent_chat
 from app.config import get_settings
 from app.db import check_db_health, get_db, init_db
 from app.embeddings import embed_text, validate_embedding_dimension
-from app.limits import rate_limiter
+from app.limits import chat_counter, rate_limiter
 from app.llm import parse_structured
-from app.models import Feedback, Job, Resume, User
+from app.models import Feedback, Job, Resume, User, UserMemory
 from app.schemas import (
     ChatRequest,
     ChatResponse,
@@ -28,9 +30,11 @@ from app.schemas import (
     MatchResponse,
     ResumeParsed,
     ResumeUploadResponse,
+    StatsResponse,
+    UserExportResponse,
 )
 from ingestion.run import run_ingestion
-from matching.rank import match_user_resume
+from matching.rank import match_user_resume, top_skills_to_learn
 from matching.search import SearchFilters
 
 
@@ -58,6 +62,15 @@ app = FastAPI(
     description="LLM job-matching agent over a live hybrid-search index",
     version="0.1.0",
     lifespan=lifespan,
+)
+
+_cors_origins = list(get_settings().cors_origins)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials="*" not in _cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -95,10 +108,51 @@ def _get_or_create_user(db: Session, user_id: int | None, name: str = "candidate
     return user
 
 
+def get_current_user(
+    x_user_id: int | None = Header(default=None, alias="X-User-Id"),
+    user_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> User:
+    resolved_id = x_user_id if x_user_id is not None else user_id
+    if resolved_id is None:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    user = db.get(User, resolved_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"User {resolved_id} not found")
+    return user
+
+
+def _require_admin_key(x_admin_key: str | None) -> None:
+    settings = get_settings()
+    if (
+        not settings.admin_api_key
+        or not x_admin_key
+        or not hmac.compare_digest(x_admin_key, settings.admin_api_key)
+    ):
+        raise HTTPException(status_code=403, detail="Admin key missing, invalid, or endpoint disabled.")
+
+
 @app.get("/health")
 def health(db: Session = Depends(get_db)) -> dict[str, str]:
     check_db_health(db)
     return {"status": "ok"}
+
+
+@app.get("/stats", response_model=StatsResponse)
+def get_stats(
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+    db: Session = Depends(get_db),
+) -> StatsResponse:
+    _require_admin_key(x_admin_key)
+    users_count = db.query(func.count(User.id)).scalar() or 0
+    resumes_count = db.query(func.count(Resume.id)).scalar() or 0
+    active_jobs_count = db.query(func.count(Job.id)).filter(Job.is_active.is_(True)).scalar() or 0
+    return StatsResponse(
+        users=int(users_count),
+        resumes=int(resumes_count),
+        chats=chat_counter.current_count(),
+        active_jobs=int(active_jobs_count),
+    )
 
 
 @app.post("/ingest", response_model=IngestResponse)
@@ -107,13 +161,7 @@ def ingest_jobs(
     x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
     db: Session = Depends(get_db),
 ) -> IngestResponse:
-    settings = get_settings()
-    if (
-        not settings.admin_api_key
-        or not x_admin_key
-        or not hmac.compare_digest(x_admin_key, settings.admin_api_key)
-    ):
-        raise HTTPException(status_code=403, detail="Admin key missing, invalid, or /ingest is disabled.")
+    _require_admin_key(x_admin_key)
     req = payload or IngestRequest()
     stats = run_ingestion(db=db, max_llm_parse=req.max_llm_parse, use_llm=req.use_llm)
     return IngestResponse(
@@ -192,10 +240,19 @@ def get_matches(
     remote: bool | None = Query(default=None),
     location: str | None = Query(default=None),
     salary_min: int | None = Query(default=None),
+    seniorities: str | None = Query(default=None),
+    india_or_remote: bool = Query(default=False),
     limit: int = Query(default=10, ge=1, le=50),
     db: Session = Depends(get_db),
 ) -> MatchResponse:
-    filters = SearchFilters(remote=remote, location=location, salary_min=salary_min)
+    parsed_seniorities = [s.strip().lower() for s in seniorities.split(",") if s.strip()] if seniorities else None
+    filters = SearchFilters(
+        remote=remote,
+        location=location,
+        salary_min=salary_min,
+        seniorities=parsed_seniorities,
+        india_or_remote=india_or_remote,
+    )
     try:
         ranked = match_user_resume(db=db, user_id=user_id, filters=filters, limit=limit)
     except ValueError as exc:
@@ -205,6 +262,7 @@ def get_matches(
         user_id=user_id,
         matches=ranked.matches,
         one_skill_away_jobs=ranked.one_skill_away_jobs,
+        top_skills_to_learn=top_skills_to_learn(ranked.matches, top_n=3),
     )
 
 
@@ -239,9 +297,80 @@ def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
     settings = get_settings()
     rate_limiter.check(f"chat:{payload.user_id}", settings.rate_limit_chat_per_hour)
     _get_or_create_user(db, user_id=payload.user_id)
-    return run_agent_chat(
+    resp = run_agent_chat(
         db=db,
         user_id=payload.user_id,
         message=payload.message,
         history=payload.history,
     )
+    chat_counter.record(1)
+    return resp
+
+
+@app.get("/me/export", response_model=UserExportResponse)
+def export_my_data(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserExportResponse:
+    resumes = (
+        db.query(Resume)
+        .filter(Resume.user_id == current_user.id)
+        .order_by(Resume.id.asc())
+        .all()
+    )
+    feedback_rows = (
+        db.query(Feedback)
+        .filter(Feedback.user_id == current_user.id)
+        .order_by(Feedback.id.asc())
+        .all()
+    )
+    memory = (
+        db.query(UserMemory)
+        .filter(UserMemory.user_id == current_user.id)
+        .one_or_none()
+    )
+    return UserExportResponse(
+        user={
+            "id": current_user.id,
+            "name": current_user.name,
+            "created_at": current_user.created_at.isoformat(),
+        },
+        resumes=[
+            {
+                "id": r.id,
+                "raw_text": r.raw_text,
+                "parsed": r.parsed,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in resumes
+        ],
+        feedback=[
+            {
+                "id": f.id,
+                "job_id": f.job_id,
+                "signal": f.signal,
+                "created_at": f.created_at.isoformat(),
+            }
+            for f in feedback_rows
+        ],
+        memory=(
+            {
+                "preferences": memory.preferences,
+                "summary": memory.summary,
+                "updated_at": memory.updated_at.isoformat(),
+            }
+            if memory is not None
+            else None
+        ),
+    )
+
+
+@app.delete("/me")
+def delete_my_data(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    uid = current_user.id
+    db.delete(current_user)
+    db.commit()
+    return {"status": "deleted", "user_id": uid}
