@@ -53,7 +53,7 @@ def test_api_resume_match_one_skill_away_and_feedback(tmp_path: Path):
 
     from app.db import get_session_factory, init_db
     from ingestion.run import run_ingestion
-    from ingestion.sources import JobSource, RawJob
+    from ingestion.sources import FetchResult, JobSource, RawJob
 
     init_db()
     SessionLocal = get_session_factory()
@@ -102,8 +102,10 @@ def test_api_resume_match_one_skill_away_and_feedback(tmp_path: Path):
     ]
 
     class _Stub(JobSource):
+        source_name = "stub"
+
         def fetch(self):
-            return sample_jobs
+            return FetchResult(jobs=sample_jobs, ok=True)
 
     with SessionLocal() as db:
         run_ingestion(db, sources=[_Stub()], use_llm=False)
@@ -143,3 +145,61 @@ def test_api_resume_match_one_skill_away_and_feedback(tmp_path: Path):
         match_after = client.get("/match/1", params={"remote": "true"}).json()
         after_by_id = {m["job_id"]: m for m in match_after["matches"]}
         assert after_by_id[cf_job["job_id"]]["feedback_boost"] > after_by_id[stripe_job["job_id"]]["feedback_boost"]
+
+
+def test_postgres_embedding_cosine_distance_compilation():
+    from sqlalchemy import select
+    from sqlalchemy.dialects import postgresql
+
+    from app.models import Job
+
+    stmt = select(Job.id).order_by(Job.embedding.cosine_distance([0.0] * 1536)).limit(5)
+    sql = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "<=>" in sql
+
+
+def test_build_or_tsquery():
+    from matching.search import _build_or_tsquery
+
+    assert _build_or_tsquery("") == ""
+    assert _build_or_tsquery("   ") == ""
+    assert _build_or_tsquery("!@# $%^ &*() ++ ..") == ""
+
+    # Deduplicates case-insensitively and preserves order
+    assert _build_or_tsquery("Python python SQL sql FastAPI python") == "python | sql | fastapi"
+
+    # Drops unsafe tsquery operators while preserving valid tokens like next.js
+    assert _build_or_tsquery("python! & (fastapi):* 'next.js' | sql; -- ++ ..") == "python | fastapi | next.js | sql"
+
+    # Caps at 30 terms
+    forty_terms = " ".join(f"skill{i}" for i in range(40))
+    built = _build_or_tsquery(forty_terms)
+    parts = built.split(" | ")
+    assert len(parts) == 30
+    assert parts[0] == "skill0"
+    assert parts[-1] == "skill29"
+
+
+def test_ingest_endpoint_exposes_failed_sources(tmp_path: Path, monkeypatch):
+    _setup_test_env(tmp_path)
+
+    from app.db import init_db
+    from ingestion import run as ingest_run
+    from ingestion.sources import FetchResult, JobSource
+
+    init_db()
+
+    class _FailingSource(JobSource):
+        source_name = "greenhouse:broken"
+
+        def fetch(self):
+            return FetchResult(jobs=[], ok=False)
+
+    monkeypatch.setattr(ingest_run, "build_default_sources", lambda: [_FailingSource()])
+
+    with TestClient(app) as client:
+        resp = client.post("/ingest", json={"max_llm_parse": 0, "use_llm": False})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["failed_sources"] == ["greenhouse:broken"]
+        assert body["deactivated"] == 0

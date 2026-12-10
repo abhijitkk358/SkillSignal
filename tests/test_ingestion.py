@@ -7,15 +7,17 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models import Base, Job
 from ingestion.run import run_ingestion
-from ingestion.sources import JobSource, RawJob, clean_html
+from ingestion.sources import FetchResult, JobSource, RawJob, clean_html
 
 
 class StubSource(JobSource):
-    def __init__(self, jobs: list[RawJob]):
+    def __init__(self, jobs: list[RawJob], source_name: str = "stub", ok: bool = True):
         self._jobs = jobs
+        self.source_name = source_name
+        self._ok = ok
 
-    def fetch(self) -> list[RawJob]:
-        return list(self._jobs)
+    def fetch(self) -> FetchResult:
+        return FetchResult(jobs=list(self._jobs), ok=self._ok)
 
 
 def _make_db():
@@ -52,19 +54,34 @@ def test_ingestion_upsert_skip_and_deactivate():
         url="https://example.com/jobs/2",
     )
 
-    stats1 = run_ingestion(db, sources=[StubSource([job_a, job_b])], use_llm=False)
+    stats1 = run_ingestion(
+        db,
+        sources=[
+            StubSource([job_a], source_name="greenhouse:stripe"),
+            StubSource([job_b], source_name="lever:plaid"),
+        ],
+        use_llm=False,
+    )
     assert stats1.fetched == 2
     assert stats1.inserted == 2
     assert stats1.updated == 0
     assert stats1.deactivated == 0
+    assert stats1.failed_sources == []
 
     # Re-run unchanged -> both skipped
-    stats2 = run_ingestion(db, sources=[StubSource([job_a, job_b])], use_llm=False)
+    stats2 = run_ingestion(
+        db,
+        sources=[
+            StubSource([job_a], source_name="greenhouse:stripe"),
+            StubSource([job_b], source_name="lever:plaid"),
+        ],
+        use_llm=False,
+    )
     assert stats2.skipped_unchanged == 2
     assert stats2.inserted == 0
     assert stats2.updated == 0
 
-    # Update job_a, drop job_b -> job_a updated, job_b marked inactive
+    # Update job_a, remove job_b from successful lever:plaid -> job_a updated, job_b marked inactive
     job_a_updated = RawJob(
         source="greenhouse:stripe",
         external_id="1",
@@ -75,7 +92,14 @@ def test_ingestion_upsert_skip_and_deactivate():
         description="Use Python, FastAPI, PostgreSQL, Kubernetes, and Docker.",
         url="https://example.com/jobs/1",
     )
-    stats3 = run_ingestion(db, sources=[StubSource([job_a_updated])], use_llm=False)
+    stats3 = run_ingestion(
+        db,
+        sources=[
+            StubSource([job_a_updated], source_name="greenhouse:stripe"),
+            StubSource([], source_name="lever:plaid"),
+        ],
+        use_llm=False,
+    )
     assert stats3.updated == 1
     assert stats3.deactivated == 1
 
@@ -83,4 +107,100 @@ def test_ingestion_upsert_skip_and_deactivate():
     assert rows[0].is_active is True
     assert "kubernetes" in rows[0].skills
     assert rows[1].is_active is False
+    db.close()
+
+
+def test_failed_source_leaves_jobs_active():
+    db = _make_db()
+    job_a = RawJob(
+        source="greenhouse:stripe",
+        external_id="1",
+        title="Backend Engineer",
+        company="Stripe",
+        location="Remote",
+        remote=True,
+        description="Python and SQL.",
+        url="https://example.com/jobs/1",
+    )
+    run_ingestion(db, sources=[StubSource([job_a], source_name="greenhouse:stripe")], use_llm=False)
+
+    stats = run_ingestion(
+        db,
+        sources=[StubSource([], source_name="greenhouse:stripe", ok=False)],
+        use_llm=False,
+    )
+    assert stats.deactivated == 0
+    assert stats.failed_sources == ["greenhouse:stripe"]
+    row = db.execute(select(Job).where(Job.external_id == "1")).scalar_one()
+    assert row.is_active is True
+    db.close()
+
+
+def test_two_sources_one_fails_one_succeeds_with_removal():
+    db = _make_db()
+    job_stripe = RawJob(
+        source="greenhouse:stripe",
+        external_id="10",
+        title="Backend Engineer",
+        company="Stripe",
+        location="Remote",
+        remote=True,
+        description="Python and SQL.",
+        url="https://example.com/jobs/10",
+    )
+    job_plaid = RawJob(
+        source="lever:plaid",
+        external_id="20",
+        title="Frontend Engineer",
+        company="Plaid",
+        location="Remote",
+        remote=True,
+        description="TypeScript and React.",
+        url="https://example.com/jobs/20",
+    )
+    run_ingestion(
+        db,
+        sources=[
+            StubSource([job_stripe], source_name="greenhouse:stripe"),
+            StubSource([job_plaid], source_name="lever:plaid"),
+        ],
+        use_llm=False,
+    )
+
+    stats = run_ingestion(
+        db,
+        sources=[
+            StubSource([], source_name="greenhouse:stripe", ok=False),
+            StubSource([], source_name="lever:plaid", ok=True),
+        ],
+        use_llm=False,
+    )
+    assert stats.failed_sources == ["greenhouse:stripe"]
+    assert stats.deactivated == 1
+
+    stripe_row = db.execute(select(Job).where(Job.source == "greenhouse:stripe")).scalar_one()
+    plaid_row = db.execute(select(Job).where(Job.source == "lever:plaid")).scalar_one()
+    assert stripe_row.is_active is True
+    assert plaid_row.is_active is False
+    db.close()
+
+
+def test_ingestion_long_location_and_url():
+    db = _make_db()
+    long_location = "; ".join(f"City {i}, State {i}" for i in range(40))
+    assert len(long_location) > 255
+    job = RawJob(
+        source="greenhouse:databricks",
+        external_id="999",
+        title="Forward Deployed Engineer " + ("X" * 520),
+        company="Databricks",
+        location=long_location,
+        remote=False,
+        description="Python and SQL role.",
+        url="https://example.com/" + ("a" * 1100),
+    )
+    stats = run_ingestion(db, sources=[StubSource([job])], use_llm=False)
+    assert stats.inserted == 1
+    stored = db.execute(select(Job).where(Job.external_id == "999")).scalar_one()
+    assert stored.location == long_location
     db.close()

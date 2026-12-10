@@ -12,7 +12,7 @@ from app.db import get_session_factory, init_db, reset_db_engine
 from app.main import app
 from evals.run_evals import run_eval_suite
 from ingestion.run import run_ingestion
-from ingestion.sources import JobSource, RawJob
+from ingestion.sources import FetchResult, JobSource, RawJob
 
 
 def test_agent_memory_one_skill_away_and_groundedness(tmp_path: Path):
@@ -49,8 +49,10 @@ def test_agent_memory_one_skill_away_and_groundedness(tmp_path: Path):
     ]
 
     class _Stub(JobSource):
+        source_name = "stub"
+
         def fetch(self):
-            return jobs
+            return FetchResult(jobs=jobs, ok=True)
 
     SessionLocal = get_session_factory()
     with SessionLocal() as db:
