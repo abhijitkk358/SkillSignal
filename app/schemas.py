@@ -137,8 +137,13 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     user_id: int
-    message: str
+    message: str = Field(..., min_length=1, max_length=1000)
     history: list[ChatMessage] = Field(default_factory=list)
+
+    @field_validator("history", mode="after")
+    @classmethod
+    def cap_history(cls, value: list[ChatMessage]) -> list[ChatMessage]:
+        return value[-10:]
 
 
 class ToolCallTrace(BaseModel):
@@ -153,6 +158,7 @@ class ChatResponse(BaseModel):
     tool_calls: list[ToolCallTrace] = Field(default_factory=list)
     referenced_jobs: list[dict[str, Any]] = Field(default_factory=list)
     memory: dict[str, Any] = Field(default_factory=dict)
+    limited_mode: bool = False
 
 
 class IngestRequest(BaseModel):

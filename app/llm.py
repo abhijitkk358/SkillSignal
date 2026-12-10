@@ -10,8 +10,13 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from app.config import get_settings
+from app.limits import llm_budget
 from app.schemas import JobParsed, ResumeParsed
 from app.skills import ALIASES, normalize_skill
+
+
+class LLMBudgetExceededError(RuntimeError):
+    """Raised when the global daily LLM call budget is exhausted."""
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -187,6 +192,22 @@ def _call_anthropic_json(prompt: str, system_prompt: str, schema: dict[str, Any]
     return "\n".join(text_blocks) or "{}"
 
 
+def _fallback_parse(prompt: str, schema_cls: type[T], fallback_data: dict[str, Any] | None) -> T:
+    if schema_cls is JobParsed:
+        meta = fallback_data or {}
+        return schema_cls.model_validate(
+            heuristic_parse_job(
+                title=meta.get("title", "Software Engineer"),
+                description=prompt,
+                location=meta.get("location", "Unspecified"),
+                remote=bool(meta.get("remote", False)),
+            ).model_dump()
+        )
+    if schema_cls is ResumeParsed:
+        return schema_cls.model_validate(heuristic_parse_resume(prompt).model_dump())
+    raise RuntimeError("No LLM API key configured for arbitrary schema parsing.")
+
+
 def parse_structured(
     prompt: str,
     schema_cls: type[T],
@@ -198,25 +219,15 @@ def parse_structured(
     settings = get_settings()
 
     if settings.llm_provider == "mock" or not settings.llm_api_key:
-        if schema_cls is JobParsed:
-            meta = fallback_data or {}
-            return schema_cls.model_validate(
-                heuristic_parse_job(
-                    title=meta.get("title", "Software Engineer"),
-                    description=prompt,
-                    location=meta.get("location", "Unspecified"),
-                    remote=bool(meta.get("remote", False)),
-                ).model_dump()
-            )
-        if schema_cls is ResumeParsed:
-            return schema_cls.model_validate(heuristic_parse_resume(prompt).model_dump())
-        raise RuntimeError("No LLM API key configured for arbitrary schema parsing.")
+        return _fallback_parse(prompt, schema_cls, fallback_data)
 
     schema = schema_cls.model_json_schema()
     last_error: Exception | None = None
     current_prompt = prompt
 
     for attempt in range(max_retries + 1):
+        if not llm_budget.consume(settings.max_llm_calls_per_day):
+            return _fallback_parse(prompt, schema_cls, fallback_data)
         try:
             if settings.llm_provider == "anthropic":
                 raw = _call_anthropic_json(current_prompt, system_prompt, schema, settings.llm_api_key, settings.llm_model)
@@ -244,6 +255,8 @@ def call_llm_with_tools(
 
     if settings.llm_provider == "mock" or not settings.llm_api_key:
         raise RuntimeError("Mock/no-key mode handled by agent deterministic planner.")
+    if not llm_budget.consume(settings.max_llm_calls_per_day):
+        raise LLMBudgetExceededError("Daily LLM call budget exhausted.")
 
     if settings.llm_provider == "anthropic":
         from anthropic import Anthropic

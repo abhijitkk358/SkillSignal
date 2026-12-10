@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 
 from agent.tools import TOOL_SCHEMAS, execute_tool
 from app.config import get_settings
-from app.llm import call_llm_with_tools
+from app.limits import llm_budget
+from app.llm import LLMBudgetExceededError, call_llm_with_tools
 from app.models import Resume, UserMemory
 from app.schemas import ChatMessage, ChatResponse, ToolCallTrace
 from matching.rank import compute_skill_overlap
@@ -58,6 +59,7 @@ def _deterministic_agent_turn(
     user_id: int,
     message: str,
     memory: dict[str, Any],
+    limited_mode: bool = False,
 ) -> ChatResponse:
     """Tool-calling fallback planner when LLM_PROVIDER=mock or no API key is configured."""
     lower = message.lower()
@@ -88,7 +90,7 @@ def _deterministic_agent_turn(
         for item in _extract_jobs_from_tool_result(gap_res):
             referenced_by_id[int(item["job_id"])] = item
         if "error" in gap_res:
-            return ChatResponse(user_id=user_id, answer=gap_res["error"], tool_calls=traces, referenced_jobs=[], memory=prefs)
+            return ChatResponse(user_id=user_id, answer=gap_res["error"], tool_calls=traces, referenced_jobs=[], memory=prefs, limited_mode=limited_mode)
         j = gap_res["job"]
         ans = (
             f"Skill gap for [{j['title']} at {j['company']}]({j['url']}): "
@@ -96,7 +98,7 @@ def _deterministic_agent_turn(
             f"missing `{', '.join(gap_res['missing_skills']) or 'none'}` "
             f"(overlap {gap_res['overlap_score']:.0%})."
         )
-        return ChatResponse(user_id=user_id, answer=ans, tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs)
+        return ChatResponse(user_id=user_id, answer=ans, tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs, limited_mode=limited_mode)
 
     wants_one_skill = "one skill away" in lower or "1 skill away" in lower or "missing one skill" in lower
     wants_resume_match = any(k in lower for k in ("resume", "match me", "for me", "my skills")) or wants_one_skill
@@ -148,7 +150,7 @@ def _deterministic_agent_turn(
                     lines.append("Here are roles where you are **one skill away**:")
                     for j in osa[:5]:
                         lines.append(f"- [{j['title']} at {j['company']}]({j['url']}) — missing only `{j['one_skill_away']}`")
-                    return ChatResponse(user_id=user_id, answer="\n".join(lines), tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs)
+                    return ChatResponse(user_id=user_id, answer="\n".join(lines), tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs, limited_mode=limited_mode)
 
         target_list = m_res.get("one_skill_away_jobs", []) if wants_one_skill else m_res.get("matches", [])
         if target_list:
@@ -159,7 +161,7 @@ def _deterministic_agent_turn(
                 lines.append(f"- [{j['title']} at {j['company']}]({j['url']}){extra}")
         else:
             lines.append("No matching jobs found with those exact constraints.")
-        return ChatResponse(user_id=user_id, answer="\n".join(lines), tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs)
+        return ChatResponse(user_id=user_id, answer="\n".join(lines), tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs, limited_mode=limited_mode)
 
     filters_dict: dict[str, Any] = {}
     if remote_filter is not None:
@@ -191,6 +193,7 @@ def _deterministic_agent_turn(
         tool_calls=traces,
         referenced_jobs=list(referenced_by_id.values()),
         memory=prefs,
+        limited_mode=limited_mode,
     )
 
 
@@ -205,12 +208,18 @@ def run_agent_chat(
     settings = get_settings()
     memory = load_user_memory(db, user_id)
 
+    if llm_budget.is_exhausted(settings.max_llm_calls_per_day):
+        return _deterministic_agent_turn(
+            db=db, user_id=user_id, message=message, memory=memory, limited_mode=True
+        )
+
     if settings.llm_provider == "mock" or not settings.llm_api_key:
         return _deterministic_agent_turn(db=db, user_id=user_id, message=message, memory=memory)
 
     system_prompt = _build_system_prompt(user_id, memory)
+    capped_history = (history or [])[-10:]
     messages: list[dict[str, Any]] = [
-        {"role": m.role, "content": m.content} for m in (history or [])
+        {"role": m.role, "content": m.content} for m in capped_history
     ]
     messages.append({"role": "user", "content": message})
 
@@ -219,7 +228,12 @@ def run_agent_chat(
     final_answer = ""
 
     for _ in range(max_steps):
-        resp = call_llm_with_tools(messages=messages, tools=TOOL_SCHEMAS, system_prompt=system_prompt)
+        try:
+            resp = call_llm_with_tools(messages=messages, tools=TOOL_SCHEMAS, system_prompt=system_prompt)
+        except LLMBudgetExceededError:
+            return _deterministic_agent_turn(
+                db=db, user_id=user_id, message=message, memory=memory, limited_mode=True
+            )
         if not resp.tool_calls:
             final_answer = resp.content.strip()
             break
