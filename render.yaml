@@ -8,15 +8,27 @@ services:
     envVars:
       - key: DATABASE_URL
         sync: false
-      - key: LLM_API_KEY
+      - key: ADMIN_API_KEY
         sync: false
       - key: LLM_PROVIDER
         value: openai
+      - key: LLM_BASE_URL
+        sync: false
       - key: LLM_MODEL
         value: gpt-4o-mini
+      - key: LLM_API_KEY
+        sync: false
       - key: EMBEDDING_PROVIDER
         value: openai
+      - key: EMBEDDING_BASE_URL
+        sync: false
+      - key: EMBEDDING_API_KEY
+        sync: false
       - key: EMBEDDING_MODEL
         value: text-embedding-3-small
       - key: EMBEDDING_DIM
         value: "1536"
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: MAX_LLM_CALLS_PER_DAY
+        value: "200"

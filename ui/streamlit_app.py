@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import os
+import json
+from pathlib import Path
 from typing import Any
 
-import httpx
 import streamlit as st
 
-API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
+from ui.api_client import resolve_api_base_url, send_with_wakeup_retry
+
+API_BASE_URL = resolve_api_base_url(getattr(st, "secrets", None))
 
 st.set_page_config(page_title="SkillSignal", page_icon="🎯", layout="wide")
 
@@ -21,16 +23,28 @@ def api_request(
     **kwargs: Any,
 ) -> dict[str, Any] | None:
     url = f"{st.session_state.get('api_url', API_BASE_URL).rstrip('/')}{path}"
+    spinner_ctx: dict[str, Any] = {"holder": None}
+
+    def _on_retry(_attempt: int, _max_attempts: int) -> None:
+        if spinner_ctx["holder"] is None:
+            spinner_ctx["holder"] = st.spinner("Waking up the server, this can take up to a minute...")
+            spinner_ctx["holder"].__enter__()
+
     try:
-        with httpx.Client(timeout=timeout) as client:
-            resp = client.request(method, url, **kwargs)
-            if ignore_404 and resp.status_code == 404:
-                return {"_not_found": True}
-            resp.raise_for_status()
-            return resp.json()
+        return send_with_wakeup_retry(
+            method=method,
+            url=url,
+            ignore_404=ignore_404,
+            timeout=timeout,
+            on_retry=_on_retry,
+            **kwargs,
+        )
     except Exception as exc:
         st.error(f"API error ({method} {path}): {exc}")
         return None
+    finally:
+        if spinner_ctx["holder"] is not None:
+            spinner_ctx["holder"].__exit__(None, None, None)
 
 
 if "user_id" not in st.session_state:
@@ -62,19 +76,70 @@ with st.sidebar:
                 )
                 st.session_state.pop("latest_matches", None)
 
+    st.divider()
+    st.subheader("Your Data & Privacy")
+    if st.button("Download my data"):
+        exported = api_request(
+            "GET",
+            "/me/export",
+            headers={"X-User-Id": str(st.session_state["user_id"])},
+        )
+        if exported is not None:
+            st.session_state["exported_data"] = json.dumps(exported, indent=2)
+
+    if "exported_data" in st.session_state:
+        st.download_button(
+            "Save JSON export",
+            data=st.session_state["exported_data"],
+            file_name=f"skillsignal_user_{st.session_state['user_id']}.json",
+            mime="application/json",
+        )
+
+    if st.button("Delete my data"):
+        st.session_state["confirm_delete"] = True
+
+    if st.session_state.get("confirm_delete"):
+        st.warning("This permanently deletes your user profile, resumes, feedback, and memory.")
+        c_yes, c_no = st.columns(2)
+        if c_yes.button("Confirm delete", type="primary"):
+            deleted = api_request(
+                "DELETE",
+                "/me",
+                headers={"X-User-Id": str(st.session_state["user_id"])},
+            )
+            if deleted:
+                for k in ("parsed_resume", "latest_matches", "chat_history", "exported_data", "confirm_delete"):
+                    st.session_state.pop(k, None)
+                st.success("Your data has been deleted.")
+        if c_no.button("Cancel"):
+            st.session_state.pop("confirm_delete", None)
+            st.rerun()
+
+    privacy_path = Path(__file__).resolve().parent.parent / "PRIVACY.md"
+    st.markdown("[Privacy Policy (PRIVACY.md)](https://github.com/abhijitkk358/SkillSignal/blob/main/PRIVACY.md)")
+    if privacy_path.exists():
+        with st.expander("Read Privacy Notice"):
+            st.markdown(privacy_path.read_text(encoding="utf-8"))
+
 st.title("SkillSignal: Job-Matching Agent")
 
 col_left, col_right = st.columns([1.15, 1.0], gap="large")
 
 with col_left:
     st.subheader("1. Upload Resume")
+    SAMPLE_FRESHER_RESUME = (
+        "Computer Science graduate (2026) from Bengaluru seeking Backend / Python / Full-Stack "
+        "fresher or intern roles. Built FastAPI REST APIs with PostgreSQL, SQL, Docker, Git, and "
+        "Python; familiar with React and AWS."
+    )
     uploaded_file = st.file_uploader("Upload PDF or TXT resume", type=["pdf", "txt"])
     pasted_text = st.text_area(
         "Or paste resume text",
         height=130,
         placeholder="Backend engineer with Python, FastAPI, PostgreSQL, Docker, AWS...",
     )
-    if st.button("Parse & Save Resume", type="primary"):
+    btn_save, btn_demo = st.columns(2)
+    if btn_save.button("Parse & Save Resume", type="primary"):
         data = {"user_id": str(st.session_state["user_id"])}
         files = None
         if uploaded_file is not None:
@@ -91,6 +156,19 @@ with col_left:
                 st.session_state["parsed_resume"] = res["parsed"]
                 st.session_state.pop("latest_matches", None)
                 st.success(f"Resume saved (resume_id={res['resume_id']})")
+
+    if btn_demo.button("Try with a sample resume"):
+        res = api_request(
+            "POST",
+            "/resume",
+            timeout=60.0,
+            data={"user_id": str(st.session_state["user_id"]), "name": "Demo Fresher", "raw_text": SAMPLE_FRESHER_RESUME},
+        )
+        if res:
+            st.session_state["parsed_resume"] = res["parsed"]
+            st.session_state.pop("latest_matches", None)
+            st.success("Loaded sample fresher resume.")
+            st.rerun()
 
     if "parsed_resume" in st.session_state:
         parsed = st.session_state["parsed_resume"]
@@ -111,7 +189,15 @@ with col_left:
     with fcol3:
         salary_floor = st.number_input("Min Salary ($)", min_value=0, value=0, step=10000)
 
-    params: dict[str, Any] = {"limit": 10}
+    tcol1, tcol2 = st.columns(2)
+    with tcol1:
+        india_or_remote = st.checkbox("India or Remote", value=True)
+    with tcol2:
+        include_senior = st.checkbox("Include senior roles", value=False)
+
+    params: dict[str, Any] = {"limit": 10, "india_or_remote": india_or_remote}
+    if not include_senior:
+        params["seniorities"] = "intern,junior,mid"
     if remote_opt == "Remote Only":
         params["remote"] = True
     elif remote_opt == "On-site Only":
@@ -121,18 +207,27 @@ with col_left:
     if salary_floor > 0:
         params["salary_min"] = int(salary_floor)
 
-    if st.button("Refresh Matches") or "latest_matches" not in st.session_state:
+    if (
+        st.button("Refresh Matches")
+        or st.session_state.get("latest_matches_params") != params
+        or "latest_matches" not in st.session_state
+    ):
         match_res = api_request("GET", f"/match/{st.session_state['user_id']}", ignore_404=True, params=params)
         if match_res is not None:
             st.session_state["latest_matches"] = match_res
+            st.session_state["latest_matches_params"] = params
 
     latest = st.session_state.get("latest_matches")
     if latest and latest.get("_not_found"):
-        st.info("Upload a resume in Section 1 to view your ranked matches.")
+        st.info("Upload a resume in Section 1 or click 'Try with a sample resume' to view matches.")
     elif latest:
+        top_learn = latest.get("top_skills_to_learn", [])
+        if top_learn:
+            summary_items = ", ".join(f"**{item['skill']}** ({item['count']} jobs)" for item in top_learn[:3])
+            st.info(f"Top 3 skills to learn for these results: {summary_items}")
         matches = latest.get("matches", [])
         if not matches:
-            st.caption("No matches yet. Upload a resume and run ingestion.")
+            st.caption("No matches yet. Try widening filters or running ingestion.")
         for item in matches:
             with st.container(border=True):
                 top_a, top_b = st.columns([4, 1.3])
@@ -146,8 +241,8 @@ with col_left:
                         f"Feedback `{item['feedback_boost']:+.2f}`)"
                     )
                     st.write(
-                        f"Matched: `{', '.join(item['matched_skills']) or 'none'}` | "
-                        f"Missing: `{', '.join(item['missing_skills']) or 'none'}`"
+                        f"**Why it matched:** Matched `{', '.join(item['matched_skills']) or 'none'}` | "
+                        f"Missing `{', '.join(item['missing_skills']) or 'none'}`"
                     )
                     if item.get("one_skill_away"):
                         st.warning(f"One skill away: learn **{item['one_skill_away']}**")
