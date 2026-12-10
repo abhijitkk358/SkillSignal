@@ -53,39 +53,39 @@ skillsignal/
     └── test_agent_and_evals.py
 ```
 
-## Quickstart
+## Local setup
 
-### 1. Run Locally (Python Virtual Environment)
+### 1. Run with Docker Compose (Postgres 16 + `pgvector`)
 
 ```bash
 cp .env.example .env
-# Edit .env with your LLM_API_KEY and DATABASE_URL (or omit for local SQLite + offline fallback)
+# Optional: set LLM_PROVIDER=openai (or anthropic) and LLM_API_KEY in .env
+docker compose up --build -d
+docker compose ps
+```
 
+Run the end-to-end smoke test against the running Compose stack:
+
+```bash
+bash scripts/smoke_test.sh
+```
+
+- FastAPI docs: `http://localhost:18000/docs`
+- Streamlit UI: `http://localhost:18501`
+
+### 2. Run Locally (Python Virtual Environment)
+
+```bash
+cp .env.example .env
 python -m venv .venv
 # Windows: .\.venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 
-# 1) Run job ingestion (Greenhouse, Lever, Remotive)
 python -m ingestion.run
-
-# 2) Start FastAPI backend
 uvicorn app.main:app --reload --port 8000
-
-# 3) Start Streamlit UI (in another terminal)
 streamlit run ui/streamlit_app.py
 ```
-
-### 2. Run with Docker Compose (Postgres 16 + `pgvector`)
-
-```bash
-cp .env.example .env
-# Set LLM_API_KEY in .env
-docker compose up --build
-```
-
-- FastAPI docs: `http://localhost:8000/docs`
-- Streamlit UI: `http://localhost:8501`
 
 ## Evaluation Results
 
