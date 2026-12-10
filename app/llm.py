@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.config import get_settings
 from app.schemas import JobParsed, ResumeParsed
+from app.skills import ALIASES, normalize_skill
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -44,12 +45,13 @@ def extract_skills_from_text(text: str) -> list[str]:
     """Deterministic skill extractor used as offline/fallback parser."""
     lowered = f" {text.lower()} "
     found: list[str] = []
-    for skill in KNOWN_SKILLS:
+    candidates = list(dict.fromkeys([*KNOWN_SKILLS, *ALIASES.keys()]))
+    for skill in candidates:
         escaped = re.escape(skill)
         pattern = rf"(?<![a-z0-9]){escaped}(?![a-z0-9])"
         if re.search(pattern, lowered):
-            normalized = "postgresql" if skill == "postgres" else ("go" if skill == "golang" else skill)
-            if normalized not in found:
+            normalized = normalize_skill(skill)
+            if normalized and normalized not in found:
                 found.append(normalized)
     return found[:25]
 

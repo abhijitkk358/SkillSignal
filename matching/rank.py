@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.embeddings import cosine_similarity
 from app.models import Feedback, Job, Resume
 from app.schemas import JobMatchItem
+from app.skills import normalize_skill
 from matching.search import SearchCandidate, SearchFilters, hybrid_search
 
 
@@ -21,8 +22,14 @@ class RankedJobResult:
 
 def compute_skill_overlap(resume_skills: list[str], job_skills: list[str]) -> tuple[float, list[str], list[str]]:
     """Return (overlap_ratio, matched_skills, missing_skills) for a job's required skills."""
-    r_set = {s.strip().lower() for s in (resume_skills or []) if s.strip()}
-    j_list = [s.strip().lower() for s in (job_skills or []) if s.strip()]
+    r_set = {normalize_skill(s) for s in (resume_skills or []) if normalize_skill(s)}
+    j_list: list[str] = []
+    seen: set[str] = set()
+    for s in job_skills or []:
+        norm = normalize_skill(s)
+        if norm and norm not in seen:
+            seen.add(norm)
+            j_list.append(norm)
     if not j_list:
         return 0.0, [], []
 

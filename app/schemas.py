@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.skills import normalize_skill
+
 
 class JobParsed(BaseModel):
     """Structured extraction schema for a job posting."""
@@ -32,7 +34,7 @@ class JobParsed(BaseModel):
         seen: set[str] = set()
         out: list[str] = []
         for item in value:
-            cleaned = str(item).strip().lower()
+            cleaned = normalize_skill(str(item))
             if cleaned and cleaned not in seen:
                 seen.add(cleaned)
                 out.append(cleaned)
@@ -75,7 +77,7 @@ class ResumeParsed(BaseModel):
         seen: set[str] = set()
         out: list[str] = []
         for item in value:
-            cleaned = str(item).strip().lower()
+            cleaned = normalize_skill(str(item))
             if cleaned and cleaned not in seen:
                 seen.add(cleaned)
                 out.append(cleaned)
@@ -164,3 +166,4 @@ class IngestResponse(BaseModel):
     updated: int
     skipped_unchanged: int
     deactivated: int
+    failed_sources: list[str] = Field(default_factory=list)

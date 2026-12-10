@@ -72,7 +72,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "save_preference",
-            "description": "Save a persistent user job preference (e.g., remote_only=true, min_salary=120000, preferred_location='NYC') into user memory.",
+            "description": "Save a persistent user job preference (e.g., remote_only=true, salary_min=120000, preferred_location='NYC') into user memory.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -172,7 +172,8 @@ def tool_save_preference(db: Session, user_id: int, key: str, value: Any) -> dic
         db.add(memory)
 
     prefs = dict(memory.preferences or {})
-    prefs[key] = value
+    norm_key = "salary_min" if key == "min_salary" else key
+    prefs[norm_key] = value
     memory.preferences = prefs
     memory.summary = "; ".join(f"{k}: {v}" for k, v in sorted(prefs.items()))
     memory.updated_at = datetime.now(timezone.utc)
