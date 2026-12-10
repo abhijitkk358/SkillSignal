@@ -6,7 +6,7 @@
 - [x] P4 Skill alias normalization + consistent salary_min key
 - [x] P5 Postgres integration tests
 - [ ] P6 Token-based auth, remove client-supplied user_id
-- [ ] P7 Admin key on /ingest, rate limits, upload cap, daily LLM budget
+- [x] P7 Admin key on /ingest, rate limits, upload cap, daily LLM budget
 - [ ] P8 OpenAI-compatible provider support (Groq/Gemini) + hosted embeddings
 - [ ] P9 Delete-my-data endpoint + privacy note
 - [ ] P10 Real evaluation set + eval script

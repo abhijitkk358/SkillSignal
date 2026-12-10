@@ -182,6 +182,8 @@ def test_build_or_tsquery():
 
 def test_ingest_endpoint_exposes_failed_sources(tmp_path: Path, monkeypatch):
     _setup_test_env(tmp_path)
+    monkeypatch.setenv("ADMIN_API_KEY", "test-admin-secret")
+    clear_settings_cache()
 
     from app.db import init_db
     from ingestion import run as ingest_run
@@ -198,7 +200,11 @@ def test_ingest_endpoint_exposes_failed_sources(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(ingest_run, "build_default_sources", lambda: [_FailingSource()])
 
     with TestClient(app) as client:
-        resp = client.post("/ingest", json={"max_llm_parse": 0, "use_llm": False})
+        resp = client.post(
+            "/ingest",
+            headers={"X-Admin-Key": "test-admin-secret"},
+            json={"max_llm_parse": 0, "use_llm": False},
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["failed_sources"] == ["greenhouse:broken"]
