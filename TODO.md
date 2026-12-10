@@ -8,9 +8,9 @@
 - [ ] P6 Token-based auth, remove client-supplied user_id
 - [x] P7 Admin key on /ingest, rate limits, upload cap, daily LLM budget
 - [x] P8 OpenAI-compatible provider support (Groq/Gemini) + hosted embeddings
-- [ ] P9 Delete-my-data endpoint + privacy note
-- [ ] P10 Real evaluation set + eval script
-- [ ] P11 Groundedness guardrail on LLM answers
-- [ ] P12 Product features: fresher/India defaults, demo mode
-- [ ] P13 Deployment (Neon + Render + Streamlit Cloud)
-- [ ] P14 README with real results
+- [x] P9 Delete-my-data endpoint + privacy note
+- [x] P10 Real evaluation set + eval script
+- [x] P11 Groundedness guardrail on LLM answers
+- [x] P12 Product features: fresher/India defaults, demo mode
+- [x] P13 Deployment (Neon + Render + Streamlit Cloud)
+- [x] P14 README with real results
