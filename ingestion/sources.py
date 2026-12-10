@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import logging
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 from bs4 import BeautifulSoup
@@ -61,11 +61,19 @@ class RawJob:
     salary_max: int | None = None
 
 
+@dataclass
+class FetchResult:
+    jobs: list[RawJob] = field(default_factory=list)
+    ok: bool = True
+
+
 class JobSource(ABC):
     """Abstract interface for a job board adapter."""
 
+    source_name: str = ""
+
     @abstractmethod
-    def fetch(self) -> list[RawJob]:
+    def fetch(self) -> FetchResult:
         """Fetch raw job postings from the external source."""
 
 
@@ -74,20 +82,21 @@ class GreenhouseSource(JobSource):
 
     def __init__(self, company: str, timeout: float = 15.0):
         self.company = company
+        self.source_name = f"greenhouse:{company}"
         self.timeout = timeout
 
-    def fetch(self) -> list[RawJob]:
+    def fetch(self) -> FetchResult:
         url = f"https://boards-api.greenhouse.io/v1/boards/{self.company}/jobs?content=true"
         try:
             with httpx.Client(timeout=self.timeout, follow_redirects=True) as client:
                 resp = client.get(url)
                 if resp.status_code != 200:
                     logger.warning("Greenhouse %s returned status %s", self.company, resp.status_code)
-                    return []
+                    return FetchResult(jobs=[], ok=False)
                 data = resp.json()
         except Exception as exc:
             logger.warning("Greenhouse %s fetch failed: %s", self.company, exc)
-            return []
+            return FetchResult(jobs=[], ok=False)
 
         jobs: list[RawJob] = []
         for item in data.get("jobs", []):
@@ -99,7 +108,7 @@ class GreenhouseSource(JobSource):
             is_remote = "remote" in loc.lower()
             jobs.append(
                 RawJob(
-                    source=f"greenhouse:{self.company}",
+                    source=self.source_name,
                     external_id=str(item.get("id")),
                     title=title,
                     company=self.company.capitalize(),
@@ -109,7 +118,7 @@ class GreenhouseSource(JobSource):
                     url=item.get("absolute_url") or "",
                 )
             )
-        return jobs
+        return FetchResult(jobs=jobs, ok=True)
 
 
 class LeverSource(JobSource):
@@ -117,23 +126,25 @@ class LeverSource(JobSource):
 
     def __init__(self, company: str, timeout: float = 15.0):
         self.company = company
+        self.source_name = f"lever:{company}"
         self.timeout = timeout
 
-    def fetch(self) -> list[RawJob]:
+    def fetch(self) -> FetchResult:
         url = f"https://api.lever.co/v0/postings/{self.company}?mode=json"
         try:
             with httpx.Client(timeout=self.timeout, follow_redirects=True) as client:
                 resp = client.get(url)
                 if resp.status_code != 200:
                     logger.warning("Lever %s returned status %s", self.company, resp.status_code)
-                    return []
+                    return FetchResult(jobs=[], ok=False)
                 data = resp.json()
         except Exception as exc:
             logger.warning("Lever %s fetch failed: %s", self.company, exc)
-            return []
+            return FetchResult(jobs=[], ok=False)
 
         if not isinstance(data, list):
-            return []
+            logger.warning("Lever %s returned unexpected payload type %s", self.company, type(data).__name__)
+            return FetchResult(jobs=[], ok=False)
 
         jobs: list[RawJob] = []
         for item in data:
@@ -150,7 +161,7 @@ class LeverSource(JobSource):
             is_remote = workplace == "remote" or "remote" in loc.lower()
             jobs.append(
                 RawJob(
-                    source=f"lever:{self.company}",
+                    source=self.source_name,
                     external_id=str(item.get("id")),
                     title=title,
                     company=self.company.capitalize(),
@@ -160,7 +171,7 @@ class LeverSource(JobSource):
                     url=item.get("hostedUrl") or "",
                 )
             )
-        return jobs
+        return FetchResult(jobs=jobs, ok=True)
 
 
 class RemotiveSource(JobSource):
@@ -168,20 +179,21 @@ class RemotiveSource(JobSource):
 
     def __init__(self, limit: int = 150, timeout: float = 20.0):
         self.limit = limit
+        self.source_name = "remotive"
         self.timeout = timeout
 
-    def fetch(self) -> list[RawJob]:
+    def fetch(self) -> FetchResult:
         url = "https://remotive.com/api/remote-jobs?category=software-dev"
         try:
             with httpx.Client(timeout=self.timeout, follow_redirects=True) as client:
                 resp = client.get(url)
                 if resp.status_code != 200:
                     logger.warning("Remotive returned status %s", resp.status_code)
-                    return []
+                    return FetchResult(jobs=[], ok=False)
                 data = resp.json()
         except Exception as exc:
             logger.warning("Remotive fetch failed: %s", exc)
-            return []
+            return FetchResult(jobs=[], ok=False)
 
         jobs: list[RawJob] = []
         for item in (data.get("jobs") or [])[: self.limit]:
@@ -192,7 +204,7 @@ class RemotiveSource(JobSource):
             loc = item.get("candidate_required_location") or "Remote"
             jobs.append(
                 RawJob(
-                    source="remotive",
+                    source=self.source_name,
                     external_id=str(item.get("id")),
                     title=title,
                     company=(item.get("company_name") or "Unknown").strip(),
@@ -202,7 +214,7 @@ class RemotiveSource(JobSource):
                     url=item.get("url") or "",
                 )
             )
-        return jobs
+        return FetchResult(jobs=jobs, ok=True)
 
 
 def build_default_sources() -> list[JobSource]:

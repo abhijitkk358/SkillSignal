@@ -83,6 +83,7 @@ def ingest_jobs(payload: IngestRequest | None = None, db: Session = Depends(get_
         updated=stats.updated,
         skipped_unchanged=stats.skipped_unchanged,
         deactivated=stats.deactivated,
+        failed_sources=stats.failed_sources,
     )
 
 

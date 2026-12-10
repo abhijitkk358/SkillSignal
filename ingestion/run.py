@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select
@@ -28,6 +28,7 @@ class IngestionStats:
     updated: int = 0
     skipped_unchanged: int = 0
     deactivated: int = 0
+    failed_sources: list[str] = field(default_factory=list)
 
 
 def compute_content_hash(raw: RawJob) -> str:
@@ -51,16 +52,34 @@ def run_ingestion(
     active_sources = sources if sources is not None else build_default_sources()
 
     raw_jobs: list[RawJob] = []
+    succeeded_sources: set[str] = set()
+    failed_sources: list[str] = []
     for src in active_sources:
-        fetched = src.fetch()
-        raw_jobs.extend(fetched)
+        src_name = getattr(src, "source_name", "") or type(src).__name__
+        try:
+            result = src.fetch()
+        except Exception as exc:
+            logger.warning("Source %s raised during fetch: %s", src_name, exc)
+            failed_sources.append(src_name)
+            continue
+
+        if not result.ok:
+            logger.warning("Source %s failed fetch; existing jobs will not be deactivated", src_name)
+            failed_sources.append(src_name)
+            continue
+
+        if src_name:
+            succeeded_sources.add(src_name)
+        for job in result.jobs:
+            succeeded_sources.add(job.source)
+        raw_jobs.extend(result.jobs)
 
     # Deduplicate by (source, external_id) within the fetched batch
     deduped: dict[tuple[str, str], RawJob] = {}
     for job in raw_jobs:
         deduped[(job.source, job.external_id)] = job
 
-    stats = IngestionStats(fetched=len(deduped))
+    stats = IngestionStats(fetched=len(deduped), failed_sources=failed_sources)
     now = datetime.now(timezone.utc)
     is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
 
@@ -157,10 +176,10 @@ def run_ingestion(
             db.add(row)
             stats.inserted += 1
 
-    # Mark jobs missing from latest fetch as inactive (only if fetch returned results)
-    if seen_keys:
+    # Only deactivate jobs belonging to sources that fetched successfully in this run
+    if succeeded_sources:
         for key, existing in existing_by_key.items():
-            if key not in seen_keys and existing.is_active:
+            if existing.source in succeeded_sources and key not in seen_keys and existing.is_active:
                 existing.is_active = False
                 stats.deactivated += 1
 
