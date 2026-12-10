@@ -45,8 +45,8 @@ class SlidingWindowLimiter:
             self._events.clear()
 
 
-class DailyLLMBudget:
-    """Thread-safe UTC daily global counter for outbound LLM calls."""
+class DailyCounter:
+    """Thread-safe UTC daily global counter."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -69,13 +69,20 @@ class DailyLLMBudget:
             return self._count >= max_calls
 
     def consume(self, max_calls: int) -> bool:
-        """Attempt to consume 1 LLM call from today's budget; return False if exhausted."""
+        """Attempt to consume 1 unit from today's budget; return False if exhausted."""
         with self._lock:
             self._rollover_if_needed()
             if self._count >= max_calls:
                 return False
             self._count += 1
             return True
+
+    def record(self, amount: int = 1) -> int:
+        """Increment today's counter and return the updated total."""
+        with self._lock:
+            self._rollover_if_needed()
+            self._count += max(0, amount)
+            return self._count
 
     def current_count(self) -> int:
         with self._lock:
@@ -88,14 +95,20 @@ class DailyLLMBudget:
             self._count = 0
 
 
+DailyLLMBudget = DailyCounter
+
 rate_limiter = SlidingWindowLimiter()
-llm_budget = DailyLLMBudget()
+llm_budget = DailyCounter()
+violation_counter = DailyCounter()
+chat_counter = DailyCounter()
 
 
 def reset_limits() -> None:
-    """Reset rate-limiter windows and daily LLM call counter (useful in tests)."""
+    """Reset rate-limiter windows, daily LLM call counter, violation counter, and chat counter."""
     rate_limiter.reset()
     llm_budget.reset()
+    violation_counter.reset()
+    chat_counter.reset()
 
 
 def check_guest_rate_limit(ip: str, limit_per_hour: int) -> None:

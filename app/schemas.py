@@ -115,6 +115,7 @@ class MatchResponse(BaseModel):
     user_id: int
     matches: list[JobMatchItem]
     one_skill_away_jobs: list[JobMatchItem]
+    top_skills_to_learn: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class FeedbackRequest(BaseModel):
@@ -159,6 +160,9 @@ class ChatResponse(BaseModel):
     referenced_jobs: list[dict[str, Any]] = Field(default_factory=list)
     memory: dict[str, Any] = Field(default_factory=dict)
     limited_mode: bool = False
+    grounded: bool = True
+    removed_links: int = 0
+    violations: list[str] = Field(default_factory=list)
 
 
 class IngestRequest(BaseModel):
@@ -173,3 +177,17 @@ class IngestResponse(BaseModel):
     skipped_unchanged: int
     deactivated: int
     failed_sources: list[str] = Field(default_factory=list)
+
+
+class UserExportResponse(BaseModel):
+    user: dict[str, Any]
+    resumes: list[dict[str, Any]]
+    feedback: list[dict[str, Any]]
+    memory: dict[str, Any] | None = None
+
+
+class StatsResponse(BaseModel):
+    users: int
+    resumes: int
+    chats: int
+    active_jobs: int

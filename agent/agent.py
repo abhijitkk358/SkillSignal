@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -11,11 +12,20 @@ from sqlalchemy.orm import Session
 
 from agent.tools import TOOL_SCHEMAS, execute_tool
 from app.config import get_settings
-from app.limits import llm_budget
+from app.limits import llm_budget, violation_counter
 from app.llm import LLMBudgetExceededError, call_llm_with_tools
 from app.models import Resume, UserMemory
 from app.schemas import ChatMessage, ChatResponse, ToolCallTrace
 from matching.rank import compute_skill_overlap
+
+logger = logging.getLogger("skillsignal")
+
+REMOVED_LINK_TEXT = "[link removed: not from search results]"
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s\)]+)\)")
+_BARE_URL_RE = re.compile(r"https?://[^\s\)\]>\"']+")
+_TITLE_AT_COMPANY_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*]|\d+\.)\s*(?:\*\*)?([A-Za-z0-9][A-Za-z0-9\s/+\-\(\)&\.]{2,60}?)\s+at\s+([A-Z][A-Za-z0-9&\.\-\s]{1,40}?)(?:\*\*)?(?=\s*(?:\(|\[|—|-|:|\n|$))"
+)
 
 
 def load_user_memory(db: Session, user_id: int) -> dict[str, Any]:
@@ -54,6 +64,112 @@ def _extract_jobs_from_tool_result(result: dict[str, Any]) -> list[dict[str, Any
     return collected
 
 
+def _matches_tool_job_company(title: str, company: str, referenced_jobs: list[dict[str, Any]]) -> bool:
+    t_norm = title.strip().lower()
+    c_norm = company.strip().lower()
+    for job in referenced_jobs:
+        jt = str(job.get("title") or "").strip().lower()
+        jc = str(job.get("company") or "").strip().lower()
+        if not jt or not jc:
+            continue
+        if (t_norm == jt or t_norm in jt or jt in t_norm) and (c_norm == jc or c_norm in jc or jc in c_norm):
+            return True
+    return False
+
+
+def enforce_groundedness(
+    answer: str,
+    referenced_jobs: list[dict[str, Any]],
+) -> tuple[str, bool, int, list[str]]:
+    """Strip ungrounded URLs and flag ungrounded job/company pairs against tool results."""
+    allowed_urls = {str(j.get("url")).strip() for j in referenced_jobs if j.get("url")}
+    violations: list[str] = []
+    removed_links = 0
+
+    def _replace_md(match: re.Match[str]) -> str:
+        nonlocal removed_links
+        label = match.group(1).strip()
+        raw_url = match.group(2).strip()
+        clean_url = raw_url.rstrip(".,;:")
+
+        if " at " in label:
+            t_part, c_part = label.rsplit(" at ", 1)
+            if not _matches_tool_job_company(t_part, c_part, referenced_jobs):
+                violations.append(f"ungrounded_job:{label}")
+
+        if raw_url in allowed_urls or clean_url in allowed_urls:
+            return match.group(0)
+
+        removed_links += 1
+        violations.append(f"ungrounded_url:{clean_url}")
+        return f"{label} {REMOVED_LINK_TEXT}"
+
+    sanitized = _MD_LINK_RE.sub(_replace_md, answer)
+
+    def _replace_bare(match: re.Match[str]) -> str:
+        nonlocal removed_links
+        raw_url = match.group(0)
+        clean_url = raw_url.rstrip(".,;:")
+        if raw_url in allowed_urls or clean_url in allowed_urls:
+            return raw_url
+        removed_links += 1
+        violations.append(f"ungrounded_url:{clean_url}")
+        trailing = raw_url[len(clean_url) :]
+        return f"{REMOVED_LINK_TEXT}{trailing}"
+
+    # Inspect remaining URLs outside markdown links
+    segments: list[str] = []
+    last_idx = 0
+    for md_match in _MD_LINK_RE.finditer(sanitized):
+        segments.append(_BARE_URL_RE.sub(_replace_bare, sanitized[last_idx : md_match.start()]))
+        segments.append(md_match.group(0))
+        last_idx = md_match.end()
+    segments.append(_BARE_URL_RE.sub(_replace_bare, sanitized[last_idx:]))
+    sanitized = "".join(segments)
+
+    # Check bulleted/numbered "Title at Company" mentions that didn't use a markdown link
+    for m in _TITLE_AT_COMPANY_RE.finditer(sanitized):
+        t_part, c_part = m.group(1).strip(), m.group(2).strip()
+        if not _matches_tool_job_company(t_part, c_part, referenced_jobs):
+            tag = f"ungrounded_job:{t_part} at {c_part}"
+            if tag not in violations:
+                violations.append(tag)
+
+    grounded = len(violations) == 0
+    if violations:
+        total_today = violation_counter.record(len(violations))
+        logger.warning(
+            "Groundedness violations=%d utc_today_total=%d details=%s",
+            len(violations),
+            total_today,
+            violations[:5],
+        )
+
+    return sanitized, grounded, removed_links, violations
+
+
+def _build_chat_response(
+    user_id: int,
+    answer: str,
+    traces: list[ToolCallTrace],
+    referenced_jobs: list[dict[str, Any]],
+    memory: dict[str, Any],
+    limited_mode: bool = False,
+) -> ChatResponse:
+    sanitized, grounded, removed_links, violations = enforce_groundedness(answer, referenced_jobs)
+    return ChatResponse(
+        user_id=user_id,
+        answer=sanitized,
+        tool_calls=traces,
+        referenced_jobs=referenced_jobs,
+        memory=memory,
+        limited_mode=limited_mode,
+        grounded=grounded,
+        removed_links=removed_links,
+        violations=violations,
+    )
+
+
 def _deterministic_agent_turn(
     db: Session,
     user_id: int,
@@ -90,7 +206,7 @@ def _deterministic_agent_turn(
         for item in _extract_jobs_from_tool_result(gap_res):
             referenced_by_id[int(item["job_id"])] = item
         if "error" in gap_res:
-            return ChatResponse(user_id=user_id, answer=gap_res["error"], tool_calls=traces, referenced_jobs=[], memory=prefs, limited_mode=limited_mode)
+            return _build_chat_response(user_id, gap_res["error"], traces, [], prefs, limited_mode)
         j = gap_res["job"]
         ans = (
             f"Skill gap for [{j['title']} at {j['company']}]({j['url']}): "
@@ -98,7 +214,7 @@ def _deterministic_agent_turn(
             f"missing `{', '.join(gap_res['missing_skills']) or 'none'}` "
             f"(overlap {gap_res['overlap_score']:.0%})."
         )
-        return ChatResponse(user_id=user_id, answer=ans, tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs, limited_mode=limited_mode)
+        return _build_chat_response(user_id, ans, traces, list(referenced_by_id.values()), prefs, limited_mode)
 
     wants_one_skill = "one skill away" in lower or "1 skill away" in lower or "missing one skill" in lower
     wants_resume_match = any(k in lower for k in ("resume", "match me", "for me", "my skills")) or wants_one_skill
@@ -150,7 +266,7 @@ def _deterministic_agent_turn(
                     lines.append("Here are roles where you are **one skill away**:")
                     for j in osa[:5]:
                         lines.append(f"- [{j['title']} at {j['company']}]({j['url']}) — missing only `{j['one_skill_away']}`")
-                    return ChatResponse(user_id=user_id, answer="\n".join(lines), tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs, limited_mode=limited_mode)
+                    return _build_chat_response(user_id, "\n".join(lines), traces, list(referenced_by_id.values()), prefs, limited_mode)
 
         target_list = m_res.get("one_skill_away_jobs", []) if wants_one_skill else m_res.get("matches", [])
         if target_list:
@@ -161,7 +277,7 @@ def _deterministic_agent_turn(
                 lines.append(f"- [{j['title']} at {j['company']}]({j['url']}){extra}")
         else:
             lines.append("No matching jobs found with those exact constraints.")
-        return ChatResponse(user_id=user_id, answer="\n".join(lines), tool_calls=traces, referenced_jobs=list(referenced_by_id.values()), memory=prefs, limited_mode=limited_mode)
+        return _build_chat_response(user_id, "\n".join(lines), traces, list(referenced_by_id.values()), prefs, limited_mode)
 
     filters_dict: dict[str, Any] = {}
     if remote_filter is not None:
@@ -187,10 +303,10 @@ def _deterministic_agent_turn(
         else:
             lines.append("I searched the job index and found no active jobs matching your criteria.")
 
-    return ChatResponse(
+    return _build_chat_response(
         user_id=user_id,
         answer="\n".join(lines),
-        tool_calls=traces,
+        traces=traces,
         referenced_jobs=list(referenced_by_id.values()),
         memory=prefs,
         limited_mode=limited_mode,
@@ -295,10 +411,10 @@ def run_agent_chat(
         final_answer = "Reached the maximum tool-calling steps; please refine your query."
 
     updated_memory = load_user_memory(db, user_id)
-    return ChatResponse(
+    return _build_chat_response(
         user_id=user_id,
         answer=final_answer,
-        tool_calls=traces,
+        traces=traces,
         referenced_jobs=list(referenced_by_id.values()),
         memory=updated_memory,
     )
