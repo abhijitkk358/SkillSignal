@@ -19,11 +19,14 @@ class Settings:
     llm_provider: str
     llm_api_key: str
     llm_model: str
+    llm_base_url: str
     embedding_provider: str
     embedding_model: str
     embedding_dim: int
-    max_llm_parse_jobs: int
-    api_base_url: str
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    max_llm_parse_jobs: int = 500
+    api_base_url: str = "http://localhost:8000"
     admin_api_key: str = ""
     rate_limit_chat_per_hour: int = 20
     rate_limit_resume_per_hour: int = 5
@@ -60,11 +63,17 @@ def get_settings() -> Settings:
         else:
             llm_provider = "mock"
 
+    llm_base_url = os.getenv("LLM_BASE_URL", "").strip()
+    embedding_base_url = os.getenv("EMBEDDING_BASE_URL", "").strip()
+    embedding_api_key = os.getenv("EMBEDDING_API_KEY", "").strip() or llm_api_key
+
     embedding_provider = os.getenv("EMBEDDING_PROVIDER", "").strip().lower()
     if not embedding_provider:
         embedding_provider = "openai" if (llm_api_key and llm_provider == "openai") else "local"
 
-    embedding_dim = int(os.getenv("EMBEDDING_DIM", "384" if embedding_provider != "openai" else "1536"))
+    embedding_dim = int(
+        os.getenv("EMBEDDING_DIM", "384" if embedding_provider in ("local", "sentence_transformers") else "1536")
+    )
 
     return Settings(
         database_url=database_url,
@@ -74,12 +83,15 @@ def get_settings() -> Settings:
             "LLM_MODEL",
             "claude-3-5-sonnet-latest" if llm_provider == "anthropic" else "gpt-4o-mini",
         ),
+        llm_base_url=llm_base_url,
         embedding_provider=embedding_provider,
         embedding_model=os.getenv(
             "EMBEDDING_MODEL",
             "all-MiniLM-L6-v2" if embedding_provider == "sentence_transformers" else "text-embedding-3-small",
         ),
         embedding_dim=embedding_dim,
+        embedding_base_url=embedding_base_url,
+        embedding_api_key=embedding_api_key,
         max_llm_parse_jobs=int(os.getenv("MAX_LLM_PARSE_JOBS", "500")),
         api_base_url=os.getenv("API_BASE_URL", "http://localhost:8000"),
         admin_api_key=os.getenv("ADMIN_API_KEY", "").strip(),
