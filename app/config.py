@@ -24,6 +24,11 @@ class Settings:
     embedding_dim: int
     max_llm_parse_jobs: int
     api_base_url: str
+    admin_api_key: str = ""
+    rate_limit_chat_per_hour: int = 20
+    rate_limit_resume_per_hour: int = 5
+    rate_limit_guest_per_hour: int = 10
+    max_llm_calls_per_day: int = 200
 
 
 @lru_cache(maxsize=1)
@@ -77,6 +82,11 @@ def get_settings() -> Settings:
         embedding_dim=embedding_dim,
         max_llm_parse_jobs=int(os.getenv("MAX_LLM_PARSE_JOBS", "500")),
         api_base_url=os.getenv("API_BASE_URL", "http://localhost:8000"),
+        admin_api_key=os.getenv("ADMIN_API_KEY", "").strip(),
+        rate_limit_chat_per_hour=int(os.getenv("RATE_LIMIT_CHAT_PER_HOUR", "20")),
+        rate_limit_resume_per_hour=int(os.getenv("RATE_LIMIT_RESUME_PER_HOUR", "5")),
+        rate_limit_guest_per_hour=int(os.getenv("RATE_LIMIT_GUEST_PER_HOUR", "10")),
+        max_llm_calls_per_day=int(os.getenv("MAX_LLM_CALLS_PER_DAY", "200")),
     )
 
 
