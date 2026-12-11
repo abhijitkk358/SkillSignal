@@ -59,10 +59,14 @@ def test_agent_memory_one_skill_away_and_groundedness(tmp_path: Path):
         run_ingestion(db, sources=[_Stub()], use_llm=False)
 
     with TestClient(app) as client:
+        auth = client.post("/auth/guest", json={"name": "AgentTester"})
+        assert auth.status_code == 200
+        headers = {"Authorization": f"Bearer {auth.json()['access_token']}"}
+
         client.post(
             "/resume",
+            headers=headers,
             data={
-                "user_id": "7",
                 "raw_text": "Python engineer skilled in Python, FastAPI, PostgreSQL, Docker.",
             },
         )
@@ -70,20 +74,22 @@ def test_agent_memory_one_skill_away_and_groundedness(tmp_path: Path):
         # Turn 1: user asks for remote Python roles one skill away
         r1 = client.post(
             "/chat",
-            json={"user_id": 7, "message": "remote Python roles I'm one skill away from"},
+            headers=headers,
+            json={"message": "remote Python roles I'm one skill away from"},
         ).json()
         assert "kubernetes" in r1["answer"].lower()
         assert "https://example.com/201" in r1["answer"]
         assert "https://example.com/202" not in r1["answer"]
 
         # Turn 2: user states preference "remote only"
-        r2 = client.post("/chat", json={"user_id": 7, "message": "remote only"}).json()
+        r2 = client.post("/chat", headers=headers, json={"message": "remote only"}).json()
         assert r2["memory"].get("remote_only") is True
 
         # Turn 3 (new session, empty history): agent remembers remote_only=True
         r3 = client.post(
             "/chat",
-            json={"user_id": 7, "message": "Match my resume against Python jobs", "history": []},
+            headers=headers,
+            json={"message": "Match my resume against Python jobs", "history": []},
         ).json()
         assert r3["memory"].get("remote_only") is True
         assert "https://example.com/202" not in r3["answer"]

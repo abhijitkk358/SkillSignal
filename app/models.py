@@ -165,6 +165,18 @@ class User(Base):
     resumes: Mapped[list[Resume]] = relationship(back_populates="user", cascade="all, delete-orphan")
     feedbacks: Mapped[list[Feedback]] = relationship(back_populates="user", cascade="all, delete-orphan")
     memory: Mapped[UserMemory | None] = relationship(back_populates="user", uselist=False, cascade="all, delete-orphan")
+    tokens: Mapped[list[UserToken]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class UserToken(Base):
+    __tablename__ = "user_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="tokens")
 
 
 class Resume(Base):

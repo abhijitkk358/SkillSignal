@@ -85,7 +85,8 @@ def test_fake_llm_hallucinated_urls_and_job_flagged_and_removed(tmp_path: Path, 
     caplog.set_level(logging.WARNING, logger="skillsignal")
 
     with TestClient(app) as client:
-        resp = client.post("/chat", json={"user_id": 1, "message": "find python jobs"})
+        h = {"Authorization": f"Bearer {client.post('/auth/guest').json()['access_token']}"}
+        resp = client.post("/chat", headers=h, json={"message": "find python jobs"})
         assert resp.status_code == 200
         body = resp.json()
 
@@ -109,7 +110,8 @@ def test_grounded_llm_and_deterministic_paths_pass_guardrail(tmp_path: Path, mon
     _setup_agent_db(tmp_path, monkeypatch, llm_provider="mock")
 
     with TestClient(app) as client:
-        resp = client.post("/chat", json={"user_id": 2, "message": "python jobs"})
+        h = {"Authorization": f"Bearer {client.post('/auth/guest').json()['access_token']}"}
+        resp = client.post("/chat", headers=h, json={"message": "python jobs"})
         assert resp.status_code == 200
         body = resp.json()
         assert body["grounded"] is True

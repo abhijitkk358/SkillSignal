@@ -38,13 +38,13 @@ def load_user_memory(db: Session, user_id: int) -> dict[str, Any]:
 def _build_system_prompt(user_id: int, memory: dict[str, Any]) -> str:
     mem_text = json.dumps(memory) if memory else "{}"
     return (
-        f"You are SkillSignal, a career and job-matching assistant for user_id={user_id}.\n"
+        "You are SkillSignal, a career and job-matching assistant.\n"
         f"Saved user preferences (user_memory): {mem_text}\n"
         "Rules:\n"
         "1. Always apply saved user preferences (for example remote_only=true) when searching or matching jobs.\n"
         "2. When the user states a persistent preference (e.g. 'remote only' -> remote_only=true, "
         "'salary >= 120k' -> salary_min=120000, 'prefer NYC' -> preferred_location='NYC'), "
-        "call save_preference(user_id, key, value) immediately.\n"
+        "call save_preference(key, value) immediately.\n"
         "3. GROUNDEDNESS RULE: Every job you mention in your final answer MUST come directly from a tool result "
         "in this conversation, and MUST include its exact markdown link [Title at Company](url).\n"
         "4. Never invent job titles, companies, salaries, or URLs."

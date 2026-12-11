@@ -47,7 +47,7 @@ def pg_db(pg_env):
     engine = get_engine()
     with engine.begin() as conn:
         conn.execute(
-            text("TRUNCATE TABLE feedback, resumes, user_memory, users, jobs RESTART IDENTITY CASCADE;")
+            text("TRUNCATE TABLE user_tokens, feedback, resumes, user_memory, users, jobs RESTART IDENTITY CASCADE;")
         )
     db = get_session_factory()()
     try:

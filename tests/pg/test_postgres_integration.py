@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import select, text
 
 from app.embeddings import embed_text
-from app.models import Feedback, Job, Resume, User, UserMemory
+from app.models import Feedback, Job, Resume, User, UserMemory, UserToken
 from ingestion.run import run_ingestion
 from ingestion.sources import FetchResult, JobSource, RawJob
 from matching.rank import match_user_resume
@@ -78,7 +78,7 @@ def test_pg_init_db_creates_extension_tables_and_indexes(pg_db):
             text("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public';")
         ).scalars()
     )
-    assert {"jobs", "users", "resumes", "feedback", "user_memory"}.issubset(tables)
+    assert {"jobs", "users", "user_tokens", "resumes", "feedback", "user_memory"}.issubset(tables)
 
     indexes = {
         row[0]: row[1]
@@ -169,7 +169,9 @@ def test_pg_fts_or_query(pg_db):
         "next.js pytorch rag airflow dbt snowflake redis"
     )
     ids = _postgres_fts_top_k(pg_db, fifteen_skills, filters=None, limit=10)
-    assert len(ids) >= 2
+    companies = {pg_db.get(Job, jid).company for jid in ids}
+    assert companies == {"Stripe", "Figma", "Cloudflare"}
+    assert pg_db.get(Job, ids[0]).company == "Stripe"
     assert _postgres_fts_top_k(pg_db, "   ", filters=None, limit=10) == []
 
 
@@ -182,7 +184,8 @@ def test_pg_hybrid_rrf_merge(pg_db):
         candidate_pool=50,
         mode="hybrid",
     )
-    assert len(results) >= 2
+    assert len(results) == 3
+    assert results[0].job.company == "Stripe"
     assert results[0].vector_rank is not None
     assert results[0].fts_rank is not None
     scores = [r.search_score for r in results]
@@ -234,6 +237,7 @@ def test_pg_delete_user_cascades(pg_db):
     pg_db.flush()
 
     for u in (u1, u2):
+        pg_db.add(UserToken(user_id=u.id, token_hash=f"hash-{u.id}"))
         pg_db.add(
             Resume(
                 user_id=u.id,
@@ -251,11 +255,13 @@ def test_pg_delete_user_cascades(pg_db):
     pg_db.commit()
 
     assert pg_db.get(User, u1_id) is None
+    assert pg_db.execute(select(UserToken).where(UserToken.user_id == u1_id)).scalars().all() == []
     assert pg_db.execute(select(Resume).where(Resume.user_id == u1_id)).scalars().all() == []
     assert pg_db.execute(select(Feedback).where(Feedback.user_id == u1_id)).scalars().all() == []
     assert pg_db.execute(select(UserMemory).where(UserMemory.user_id == u1_id)).scalars().all() == []
 
     assert pg_db.get(User, u2_id) is not None
+    assert len(pg_db.execute(select(UserToken).where(UserToken.user_id == u2_id)).scalars().all()) == 1
     assert len(pg_db.execute(select(Resume).where(Resume.user_id == u2_id)).scalars().all()) == 1
     assert len(pg_db.execute(select(Feedback).where(Feedback.user_id == u2_id)).scalars().all()) == 1
     assert len(pg_db.execute(select(UserMemory).where(UserMemory.user_id == u2_id)).scalars().all()) == 1

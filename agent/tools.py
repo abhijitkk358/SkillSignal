@@ -40,16 +40,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "match_resume",
-            "description": "Match the user's latest uploaded resume against active jobs with personalised ranking and one-skill-away detection.",
+            "description": "Match the authenticated user's latest uploaded resume against active jobs with personalised ranking and one-skill-away detection.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "user_id": {"type": "integer"},
                     "remote": {"type": "boolean", "description": "Optional remote filter from user memory or request"},
                     "location": {"type": "string"},
                     "salary_min": {"type": "integer"},
                 },
-                "required": ["user_id"],
+                "required": [],
             },
         },
     },
@@ -57,14 +56,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "skill_gap",
-            "description": "Compare a user's resume skills against a specific job's required skills.",
+            "description": "Compare the authenticated user's resume skills against a specific job's required skills.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "user_id": {"type": "integer"},
                     "job_id": {"type": "integer"},
                 },
-                "required": ["user_id", "job_id"],
+                "required": ["job_id"],
             },
         },
     },
@@ -76,11 +74,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "user_id": {"type": "integer"},
                     "key": {"type": "string"},
                     "value": {"type": ["string", "boolean", "number"]},
                 },
-                "required": ["user_id", "key", "value"],
+                "required": ["key", "value"],
             },
         },
     },
@@ -182,7 +179,7 @@ def tool_save_preference(db: Session, user_id: int, key: str, value: Any) -> dic
 
 
 def execute_tool(db: Session, name: str, arguments: dict[str, Any], default_user_id: int) -> dict[str, Any]:
-    """Dispatch a tool call by name."""
+    """Dispatch a tool call by name, always bound to default_user_id."""
     if name == "search_jobs":
         return tool_search_jobs(
             db=db,
@@ -192,7 +189,7 @@ def execute_tool(db: Session, name: str, arguments: dict[str, Any], default_user
     if name == "match_resume":
         return tool_match_resume(
             db=db,
-            user_id=int(arguments.get("user_id", default_user_id)),
+            user_id=default_user_id,
             remote=arguments.get("remote"),
             location=arguments.get("location"),
             salary_min=arguments.get("salary_min"),
@@ -200,13 +197,13 @@ def execute_tool(db: Session, name: str, arguments: dict[str, Any], default_user
     if name == "skill_gap":
         return tool_skill_gap(
             db=db,
-            user_id=int(arguments.get("user_id", default_user_id)),
+            user_id=default_user_id,
             job_id=int(arguments["job_id"]),
         )
     if name == "save_preference":
         return tool_save_preference(
             db=db,
-            user_id=int(arguments.get("user_id", default_user_id)),
+            user_id=default_user_id,
             key=str(arguments["key"]),
             value=arguments["value"],
         )

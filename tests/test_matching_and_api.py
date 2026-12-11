@@ -115,34 +115,38 @@ def test_api_resume_match_one_skill_away_and_feedback(tmp_path: Path):
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
 
+        auth = client.post("/auth/guest", json={"name": "Alice"})
+        assert auth.status_code == 200
+        headers = {"Authorization": f"Bearer {auth.json()['access_token']}"}
+        uid = auth.json()["user_id"]
+
         res = client.post(
             "/resume",
+            headers=headers,
             data={
-                "user_id": "1",
-                "name": "Alice",
                 "raw_text": "Backend Engineer with 2 years experience in Python, FastAPI, PostgreSQL, Docker.",
             },
         )
         assert res.status_code == 200
+        assert res.json()["user_id"] == uid
         assert "python" in res.json()["parsed"]["skills"]
 
-        match_before = client.get("/match/1", params={"remote": "true"}).json()
+        match_before = client.get("/match", headers=headers, params={"remote": "true"}).json()
         matches_before = match_before["matches"]
         assert len(matches_before) == 3
         assert all(m["remote"] is True for m in matches_before)
-        assert len(match_before["one_skill_away_jobs"]) >= 1
         osa_skills = {m["one_skill_away"] for m in match_before["one_skill_away_jobs"]}
-        assert "kubernetes" in osa_skills or "aws" in osa_skills
+        assert {"kubernetes", "aws"}.issubset(osa_skills)
 
         cf_job = next(m for m in matches_before if m["company"] == "Cloudflare")
         brex_job = next(m for m in matches_before if m["company"] == "Brex")
         stripe_job = next(m for m in matches_before if m["company"] == "Stripe")
 
-        assert client.post("/feedback", json={"user_id": 1, "job_id": cf_job["job_id"], "signal": 1}).status_code == 200
-        assert client.post("/feedback", json={"user_id": 1, "job_id": brex_job["job_id"], "signal": 1}).status_code == 200
-        assert client.post("/feedback", json={"user_id": 1, "job_id": stripe_job["job_id"], "signal": -1}).status_code == 200
+        assert client.post("/feedback", headers=headers, json={"job_id": cf_job["job_id"], "signal": 1}).status_code == 200
+        assert client.post("/feedback", headers=headers, json={"job_id": brex_job["job_id"], "signal": 1}).status_code == 200
+        assert client.post("/feedback", headers=headers, json={"job_id": stripe_job["job_id"], "signal": -1}).status_code == 200
 
-        match_after = client.get("/match/1", params={"remote": "true"}).json()
+        match_after = client.get("/match", headers=headers, params={"remote": "true"}).json()
         after_by_id = {m["job_id"]: m for m in match_after["matches"]}
         assert after_by_id[cf_job["job_id"]]["feedback_boost"] > after_by_id[stripe_job["job_id"]]["feedback_boost"]
 

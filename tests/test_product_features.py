@@ -15,7 +15,7 @@ from app.limits import reset_limits
 from app.main import app
 from app.schemas import JobMatchItem
 from ingestion.run import run_ingestion
-from ingestion.sources import FetchResult, GreenhouseSource, JobSource, RawJob, build_default_sources
+from ingestion.sources import FetchResult, GreenhouseSource, JobSource, LeverSource, RawJob, build_default_sources
 from matching.rank import top_skills_to_learn
 
 
@@ -101,17 +101,20 @@ def test_india_or_remote_and_seniority_filters_and_top_skills(tmp_path: Path, mo
         run_ingestion(db, sources=[_Stub()], use_llm=False)
 
     with TestClient(app) as client:
+        h = {"Authorization": f"Bearer {client.post('/auth/guest').json()['access_token']}"}
         assert (
             client.post(
                 "/resume",
-                data={"user_id": "1", "raw_text": "Fresher Python, FastAPI, PostgreSQL, SQL developer."},
+                headers=h,
+                data={"raw_text": "Fresher Python, FastAPI, PostgreSQL, SQL developer."},
             ).status_code
             == 200
         )
 
         # Default UI preset: intern/junior/mid + India or Remote
         res = client.get(
-            "/match/1",
+            "/match",
+            headers=h,
             params={"seniorities": "intern,junior,mid", "india_or_remote": "true"},
         )
         assert res.status_code == 200
@@ -123,7 +126,7 @@ def test_india_or_remote_and_seniority_filters_and_top_skills(tmp_path: Path, mo
         assert len(top_skills) <= 3
 
         # Include senior roles -> adds Remote Senior (Brex) while still excluding SF onsite (Stripe)
-        res_all = client.get("/match/1", params={"india_or_remote": "true"})
+        res_all = client.get("/match", headers=h, params={"india_or_remote": "true"})
         assert res_all.status_code == 200
         companies_all = {m["company"] for m in res_all.json()["matches"]}
         assert companies_all == {"Paytm", "Meesho", "Gitlab", "Brex"}
@@ -190,13 +193,18 @@ def test_extra_sources_config_and_dead_slug_logging(tmp_path: Path, monkeypatch,
             return False
 
         def get(self, url):
+            if "lever.co" in url:
+                return SimpleNamespace(status_code=200, json=lambda: [])
             return SimpleNamespace(status_code=200, json=lambda: {"jobs": []})
 
     monkeypatch.setattr(httpx, "Client", _EmptyClient)
     caplog.set_level(logging.WARNING)
-    res = GreenhouseSource("deadco").fetch()
-    assert res.ok is True and res.jobs == []
-    assert any("returned 0 jobs; skipping" in rec.message for rec in caplog.records)
+    res_gh = GreenhouseSource("deadco").fetch()
+    res_lv = LeverSource("deadlv").fetch()
+    assert res_gh.ok is True and res_gh.jobs == []
+    assert res_lv.ok is True and res_lv.jobs == []
+    assert any("Greenhouse deadco returned 0 jobs; skipping" in rec.message for rec in caplog.records)
+    assert any("Lever deadlv returned 0 jobs; skipping" in rec.message for rec in caplog.records)
 
 
 def test_stats_endpoint_admin_protected(tmp_path: Path, monkeypatch):
@@ -232,11 +240,13 @@ def test_stats_endpoint_admin_protected(tmp_path: Path, monkeypatch):
         monkeypatch.setenv("ADMIN_API_KEY", "stats-secret")
         clear_settings_cache()
 
+        assert client.post("/stats", headers={"X-Admin-Key": "stats-secret"}).status_code == 405
         assert client.get("/stats", headers={"X-Admin-Key": "wrong"}).status_code == 403
 
-        assert client.post("/resume", data={"user_id": "5", "raw_text": "Python SQL"}).status_code == 200
-        assert client.post("/chat", json={"user_id": 5, "message": "python jobs"}).status_code == 200
-        assert client.post("/chat", json={"user_id": 5, "message": "remote only"}).status_code == 200
+        h = {"Authorization": f"Bearer {client.post('/auth/guest').json()['access_token']}"}
+        assert client.post("/resume", headers=h, data={"raw_text": "Python SQL"}).status_code == 200
+        assert client.post("/chat", headers=h, json={"message": "python jobs"}).status_code == 200
+        assert client.post("/chat", headers=h, json={"message": "remote only"}).status_code == 200
 
         ok = client.get("/stats", headers={"X-Admin-Key": "stats-secret"})
         assert ok.status_code == 200

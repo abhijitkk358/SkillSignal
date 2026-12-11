@@ -4,7 +4,7 @@ SkillSignal is a job-matching assistant. This document explains what data is sto
 
 ## What Data We Store
 When you use SkillSignal, the PostgreSQL database stores only the records tied to your user account:
-- **User profile:** user ID, display name, and creation timestamp (`users`).
+- **User profile & session tokens:** user ID, display name, creation timestamp (`users`), and SHA-256 hashed bearer tokens (`user_tokens`; raw tokens are never stored).
 - **Resumes:** extracted resume text (truncated to 8,000 characters), parsed skills/roles/locations, and the resume embedding vector (`resumes`).
 - **Job feedback:** thumbs-up / thumbs-down signals on job listings (`feedback`).
 - **Agent memory:** saved job preferences such as remote-only or minimum salary (`user_memory`).

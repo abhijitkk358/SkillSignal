@@ -118,8 +118,17 @@ class MatchResponse(BaseModel):
     top_skills_to_learn: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class FeedbackRequest(BaseModel):
+class GuestAuthRequest(BaseModel):
+    name: str = Field(default="guest", min_length=1, max_length=120)
+
+
+class GuestAuthResponse(BaseModel):
     user_id: int
+    access_token: str
+    token_type: str = "bearer"
+
+
+class FeedbackRequest(BaseModel):
     job_id: int
     signal: Literal[1, -1]
 
@@ -137,7 +146,6 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    user_id: int
     message: str = Field(..., min_length=1, max_length=1000)
     history: list[ChatMessage] = Field(default_factory=list)
 

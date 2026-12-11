@@ -47,8 +47,18 @@ def api_request(
             spinner_ctx["holder"].__exit__(None, None, None)
 
 
-if "user_id" not in st.session_state:
-    st.session_state["user_id"] = 1
+def ensure_guest_session() -> dict[str, str]:
+    """Ensure the Streamlit session holds a guest bearer token from POST /auth/guest."""
+    token = st.session_state.get("access_token")
+    if not token:
+        auth = api_request("POST", "/auth/guest", json={"name": "streamlit-guest"})
+        if auth and auth.get("access_token"):
+            token = str(auth["access_token"])
+            st.session_state["access_token"] = token
+            st.session_state["user_id"] = auth.get("user_id")
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 if "chat_history" not in st.session_state:
     st.session_state["chat_history"] = []
 if "api_url" not in st.session_state:
@@ -58,17 +68,30 @@ with st.sidebar:
     st.title("SkillSignal")
     st.caption("Hybrid job search + personalised ranking + 4-tool agent")
     st.session_state["api_url"] = st.text_input("FastAPI URL", value=st.session_state["api_url"])
-    st.session_state["user_id"] = int(
-        st.number_input("User ID", min_value=1, value=st.session_state["user_id"], step=1)
-    )
+    auth_headers = ensure_guest_session()
+    if st.session_state.get("user_id"):
+        st.caption(f"Authenticated guest session (user #{st.session_state['user_id']})")
+    if st.button("New Guest Session"):
+        for k in ("access_token", "user_id", "parsed_resume", "latest_matches", "chat_history", "exported_data", "confirm_delete"):
+            st.session_state.pop(k, None)
+        ensure_guest_session()
+        st.rerun()
+
     if st.button("Check API Health"):
         health = api_request("GET", "/health")
         if health:
             st.success(f"Backend: {health.get('status')}")
 
+    admin_key_input = st.text_input("Admin Key (for ingestion)", type="password", value="")
     if st.button("Run Job Ingestion"):
         with st.spinner("Fetching & indexing jobs from Greenhouse, Lever, Remotive..."):
-            ing = api_request("POST", "/ingest", timeout=180.0, json={"max_llm_parse": 500, "use_llm": True})
+            ing = api_request(
+                "POST",
+                "/ingest",
+                timeout=180.0,
+                headers={"X-Admin-Key": admin_key_input} if admin_key_input else {},
+                json={"max_llm_parse": 500, "use_llm": True},
+            )
             if ing:
                 st.success(
                     f"Fetched {ing['fetched']} | Inserted {ing['inserted']} | "
@@ -82,7 +105,7 @@ with st.sidebar:
         exported = api_request(
             "GET",
             "/me/export",
-            headers={"X-User-Id": str(st.session_state["user_id"])},
+            headers=auth_headers,
         )
         if exported is not None:
             st.session_state["exported_data"] = json.dumps(exported, indent=2)
@@ -91,7 +114,7 @@ with st.sidebar:
         st.download_button(
             "Save JSON export",
             data=st.session_state["exported_data"],
-            file_name=f"skillsignal_user_{st.session_state['user_id']}.json",
+            file_name=f"skillsignal_user_{st.session_state.get('user_id', 'me')}.json",
             mime="application/json",
         )
 
@@ -105,10 +128,10 @@ with st.sidebar:
             deleted = api_request(
                 "DELETE",
                 "/me",
-                headers={"X-User-Id": str(st.session_state["user_id"])},
+                headers=auth_headers,
             )
             if deleted:
-                for k in ("parsed_resume", "latest_matches", "chat_history", "exported_data", "confirm_delete"):
+                for k in ("access_token", "user_id", "parsed_resume", "latest_matches", "chat_history", "exported_data", "confirm_delete"):
                     st.session_state.pop(k, None)
                 st.success("Your data has been deleted.")
         if c_no.button("Cancel"):
@@ -140,18 +163,20 @@ with col_left:
     )
     btn_save, btn_demo = st.columns(2)
     if btn_save.button("Parse & Save Resume", type="primary"):
-        data = {"user_id": str(st.session_state["user_id"])}
+        data: dict[str, str] = {}
         files = None
+        should_send = False
         if uploaded_file is not None:
             files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type or "application/octet-stream")}
+            should_send = True
         elif pasted_text.strip():
             data["raw_text"] = pasted_text.strip()
+            should_send = True
         else:
             st.warning("Upload a file or paste resume text first.")
-            data = {}
 
-        if data:
-            res = api_request("POST", "/resume", timeout=60.0, data=data, files=files)
+        if should_send:
+            res = api_request("POST", "/resume", timeout=60.0, headers=auth_headers, data=data, files=files)
             if res:
                 st.session_state["parsed_resume"] = res["parsed"]
                 st.session_state.pop("latest_matches", None)
@@ -162,7 +187,8 @@ with col_left:
             "POST",
             "/resume",
             timeout=60.0,
-            data={"user_id": str(st.session_state["user_id"]), "name": "Demo Fresher", "raw_text": SAMPLE_FRESHER_RESUME},
+            headers=auth_headers,
+            data={"raw_text": SAMPLE_FRESHER_RESUME},
         )
         if res:
             st.session_state["parsed_resume"] = res["parsed"]
@@ -207,12 +233,12 @@ with col_left:
     if salary_floor > 0:
         params["salary_min"] = int(salary_floor)
 
-    if (
+    if auth_headers and (
         st.button("Refresh Matches")
         or st.session_state.get("latest_matches_params") != params
         or "latest_matches" not in st.session_state
     ):
-        match_res = api_request("GET", f"/match/{st.session_state['user_id']}", ignore_404=True, params=params)
+        match_res = api_request("GET", "/match", ignore_404=True, headers=auth_headers, params=params)
         if match_res is not None:
             st.session_state["latest_matches"] = match_res
             st.session_state["latest_matches_params"] = params
@@ -252,7 +278,8 @@ with col_left:
                         api_request(
                             "POST",
                             "/feedback",
-                            json={"user_id": st.session_state["user_id"], "job_id": item["job_id"], "signal": 1},
+                            headers=auth_headers,
+                            json={"job_id": item["job_id"], "signal": 1},
                         )
                         st.session_state.pop("latest_matches", None)
                         st.rerun()
@@ -260,7 +287,8 @@ with col_left:
                         api_request(
                             "POST",
                             "/feedback",
-                            json={"user_id": st.session_state["user_id"], "job_id": item["job_id"], "signal": -1},
+                            headers=auth_headers,
+                            json={"job_id": item["job_id"], "signal": -1},
                         )
                         st.session_state.pop("latest_matches", None)
                         st.rerun()
@@ -288,8 +316,8 @@ with col_right:
         resp = api_request(
             "POST",
             "/chat",
+            headers=auth_headers,
             json={
-                "user_id": st.session_state["user_id"],
                 "message": prompt,
                 "history": st.session_state["chat_history"][:-1],
             },

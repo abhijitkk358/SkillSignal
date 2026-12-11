@@ -71,20 +71,30 @@ def test_rate_limits_chat_resume_and_guest(tmp_path: Path, monkeypatch):
     )
 
     with TestClient(app) as client:
-        assert client.post("/resume", data={"user_id": "10", "raw_text": "Python SQL"}).status_code == 200
-        assert client.post("/resume", data={"user_id": "10", "raw_text": "Python FastAPI"}).status_code == 200
-        r3 = client.post("/resume", data={"user_id": "10", "raw_text": "Python Docker"})
+        a1 = client.post("/auth/guest")
+        a2 = client.post("/auth/guest")
+        assert a1.status_code == 200 and a2.status_code == 200
+        g3 = client.post("/auth/guest")
+        assert g3.status_code == 429
+        assert int(g3.headers["Retry-After"]) >= 1
+
+        h1 = {"Authorization": f"Bearer {a1.json()['access_token']}"}
+        h2 = {"Authorization": f"Bearer {a2.json()['access_token']}"}
+
+        assert client.post("/resume", headers=h1, data={"raw_text": "Python SQL"}).status_code == 200
+        assert client.post("/resume", headers=h1, data={"raw_text": "Python FastAPI"}).status_code == 200
+        r3 = client.post("/resume", headers=h1, data={"raw_text": "Python Docker"})
         assert r3.status_code == 429
         assert int(r3.headers["Retry-After"]) >= 1
 
-        assert client.post("/chat", json={"user_id": 10, "message": "python jobs"}).status_code == 200
-        assert client.post("/chat", json={"user_id": 10, "message": "sql jobs"}).status_code == 200
-        c3 = client.post("/chat", json={"user_id": 10, "message": "docker jobs"})
+        assert client.post("/chat", headers=h1, json={"message": "python jobs"}).status_code == 200
+        assert client.post("/chat", headers=h1, json={"message": "sql jobs"}).status_code == 200
+        c3 = client.post("/chat", headers=h1, json={"message": "docker jobs"})
         assert c3.status_code == 429
         assert int(c3.headers["Retry-After"]) >= 1
 
         # Different user has independent quota
-        assert client.post("/chat", json={"user_id": 11, "message": "python jobs"}).status_code == 200
+        assert client.post("/chat", headers=h2, json={"message": "python jobs"}).status_code == 200
 
     check_guest_rate_limit("1.2.3.4", 2)
     check_guest_rate_limit("1.2.3.4", 2)
@@ -118,10 +128,11 @@ def test_resume_upload_caps_size_type_pages_and_truncation(tmp_path: Path, monke
     long_text = "Python FastAPI " + ("x" * 10000)
 
     with TestClient(app) as client:
+        h = {"Authorization": f"Bearer {client.post('/auth/guest').json()['access_token']}"}
         # Reject unsupported content type
         bad_type = client.post(
             "/resume",
-            data={"user_id": "20"},
+            headers=h,
             files={"file": ("photo.png", b"fake-png", "image/png")},
         )
         assert bad_type.status_code == 415
@@ -129,7 +140,7 @@ def test_resume_upload_caps_size_type_pages_and_truncation(tmp_path: Path, monke
         # Reject > 2 MB file
         too_big = client.post(
             "/resume",
-            data={"user_id": "20"},
+            headers=h,
             files={"file": ("big.txt", oversized_bytes, "text/plain")},
         )
         assert too_big.status_code == 413
@@ -137,13 +148,13 @@ def test_resume_upload_caps_size_type_pages_and_truncation(tmp_path: Path, monke
         # Reject > 20 page PDF
         too_many_pages = client.post(
             "/resume",
-            data={"user_id": "20"},
+            headers=h,
             files={"file": ("long.pdf", pdf_21_pages, "application/pdf")},
         )
         assert too_many_pages.status_code == 400
 
         # Truncate extracted text to 8000 chars before LLM call
-        ok = client.post("/resume", data={"user_id": "20", "raw_text": long_text})
+        ok = client.post("/resume", headers=h, data={"raw_text": long_text})
         assert ok.status_code == 200
         assert len(captured_prompts[-1]) == 8000
 
@@ -164,8 +175,9 @@ def test_daily_llm_budget_falls_back_and_sets_limited_mode(tmp_path: Path, monke
     )
 
     with TestClient(app) as client:
+        h = {"Authorization": f"Bearer {client.post('/auth/guest').json()['access_token']}"}
         # 1st LLM call uses the single allowed call in budget
-        r1 = client.post("/resume", data={"user_id": "30", "raw_text": "Python engineer"})
+        r1 = client.post("/resume", headers=h, data={"raw_text": "Python engineer"})
         assert r1.status_code == 200
 
         # 2nd structured parse exceeds daily budget -> falls back deterministically without calling OpenAI
@@ -173,7 +185,7 @@ def test_daily_llm_budget_falls_back_and_sets_limited_mode(tmp_path: Path, monke
         assert "python" in parsed.skills
 
         # Chat exceeds daily budget -> deterministic planner + limited_mode=True
-        chat_res = client.post("/chat", json={"user_id": 30, "message": "python jobs"})
+        chat_res = client.post("/chat", headers=h, json={"message": "python jobs"})
         assert chat_res.status_code == 200
         assert chat_res.json()["limited_mode"] is True
 
@@ -201,17 +213,17 @@ def test_chat_message_length_and_history_caps(tmp_path: Path, monkeypatch):
     ]
 
     with TestClient(app) as client:
-        too_long = client.post("/chat", json={"user_id": 40, "message": "x" * 1001})
+        h = {"Authorization": f"Bearer {client.post('/auth/guest').json()['access_token']}"}
+        too_long = client.post("/chat", headers=h, json={"message": "x" * 1001})
         assert too_long.status_code == 422
 
-        ok = client.post("/chat", json={"user_id": 40, "message": "hello", "history": history})
+        ok = client.post("/chat", headers=h, json={"message": "hello", "history": history})
         assert ok.status_code == 200
         assert ok.json()["limited_mode"] is False
         # 10 capped history messages + 1 current user message = 11
         assert seen_message_counts[-1] == 11
 
     req = ChatRequest(
-        user_id=40,
         message="hi",
         history=[ChatMessage(role="user", content=f"m{i}") for i in range(14)],
     )
