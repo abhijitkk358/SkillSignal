@@ -182,7 +182,12 @@ def ingest_jobs(
 ) -> IngestResponse:
     _require_admin_key(x_admin_key)
     req = payload or IngestRequest()
-    stats = run_ingestion(db=db, max_llm_parse=req.max_llm_parse, use_llm=req.use_llm)
+    stats = run_ingestion(
+        db=db,
+        max_llm_parse=req.max_llm_parse,
+        use_llm=req.use_llm,
+        max_jobs=req.max_jobs,
+    )
     return IngestResponse(
         fetched=stats.fetched,
         inserted=stats.inserted,

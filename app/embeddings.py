@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import time
 from functools import lru_cache
 
 from typing import Any
@@ -77,14 +78,25 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
             client_kwargs["base_url"] = base_url
         client = OpenAI(**client_kwargs)
         all_vectors: list[list[float]] = []
-        batch_size = 64
+        batch_size = 50
         pass_dimensions = settings.embedding_model.startswith("gemini-embedding")
         for i in range(0, len(cleaned), batch_size):
             batch = [item[:8000] for item in cleaned[i : i + batch_size]]
             create_kwargs: dict[str, Any] = {"model": settings.embedding_model, "input": batch}
             if pass_dimensions:
                 create_kwargs["dimensions"] = settings.embedding_dim
-            resp = client.embeddings.create(**create_kwargs)
+            resp = None
+            for attempt in range(4):
+                try:
+                    resp = client.embeddings.create(**create_kwargs)
+                    break
+                except Exception as exc:
+                    status = getattr(exc, "status_code", None)
+                    if status == 429 and attempt < 3:
+                        time.sleep(2.0 * (attempt + 1))
+                        continue
+                    raise
+            assert resp is not None
             for item in resp.data:
                 vec = list(item.embedding)
                 if len(vec) != settings.embedding_dim:

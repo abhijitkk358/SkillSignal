@@ -176,6 +176,7 @@ class ChatResponse(BaseModel):
 class IngestRequest(BaseModel):
     max_llm_parse: int = Field(default=500, ge=0, le=2000)
     use_llm: bool = True
+    max_jobs: int | None = Field(default=None, ge=1, le=2000)
 
 
 class IngestResponse(BaseModel):

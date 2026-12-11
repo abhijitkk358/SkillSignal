@@ -204,3 +204,68 @@ def test_ingestion_long_location_and_url():
     stored = db.execute(select(Job).where(Job.external_id == "999")).scalar_one()
     assert stored.location == long_location
     db.close()
+
+
+def test_ingestion_interleaves_sources_caps_max_jobs_and_stops_on_404(monkeypatch):
+    from ingestion import run as ingest_run
+
+    db = _make_db()
+    stripe_jobs = [
+        RawJob(
+            source="greenhouse:stripe",
+            external_id=f"s-{i}",
+            title=f"Stripe Role {i}",
+            company="Stripe",
+            location="Remote",
+            remote=True,
+            description="Python SQL",
+            url=f"https://example.com/s/{i}",
+        )
+        for i in range(4)
+    ]
+    paytm_jobs = [
+        RawJob(
+            source="lever:paytm",
+            external_id=f"p-{i}",
+            title=f"Paytm Role {i}",
+            company="Paytm",
+            location="Bengaluru",
+            remote=False,
+            description="Python FastAPI",
+            url=f"https://example.com/p/{i}",
+        )
+        for i in range(4)
+    ]
+
+    class _NotFound(Exception):
+        status_code = 404
+
+    calls = {"n": 0}
+
+    def fail_404(*args, **kwargs):
+        calls["n"] += 1
+        raise _NotFound("model not found")
+
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    from app.config import clear_settings_cache
+    clear_settings_cache()
+    monkeypatch.setattr(ingest_run, "parse_structured", fail_404)
+
+    stats = run_ingestion(
+        db,
+        sources=[
+            StubSource(stripe_jobs, source_name="greenhouse:stripe"),
+            StubSource(paytm_jobs, source_name="lever:paytm"),
+        ],
+        use_llm=True,
+        max_jobs=4,
+    )
+    assert stats.inserted == 4
+    assert calls["n"] == 1
+    sources_inserted = set(db.execute(select(Job.source)).scalars().all())
+    assert sources_inserted == {"greenhouse:stripe", "lever:paytm"}
+    db.close()
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    clear_settings_cache()

@@ -95,7 +95,7 @@ with st.sidebar:
                 "/ingest",
                 timeout=180.0,
                 headers={"X-Admin-Key": admin_key_input} if admin_key_input else {},
-                json={"max_llm_parse": 500, "use_llm": True},
+                json={"max_llm_parse": 0, "use_llm": False},
             )
             if ing:
                 st.success(

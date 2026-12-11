@@ -26,6 +26,7 @@ class Settings:
     embedding_base_url: str = ""
     embedding_api_key: str = ""
     max_llm_parse_jobs: int = 500
+    max_ingest_jobs: int = 150
     api_base_url: str = "http://localhost:8000"
     admin_api_key: str = ""
     rate_limit_chat_per_hour: int = 20
@@ -101,6 +102,7 @@ def get_settings() -> Settings:
         embedding_base_url=embedding_base_url,
         embedding_api_key=embedding_api_key,
         max_llm_parse_jobs=int(os.getenv("MAX_LLM_PARSE_JOBS", "500")),
+        max_ingest_jobs=int(os.getenv("MAX_INGEST_JOBS", "150")),
         api_base_url=os.getenv("API_BASE_URL", "http://localhost:8000"),
         admin_api_key=os.getenv("ADMIN_API_KEY", "").strip(),
         rate_limit_chat_per_hour=int(os.getenv("RATE_LIMIT_CHAT_PER_HOUR", "20")),

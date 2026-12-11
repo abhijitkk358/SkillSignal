@@ -40,15 +40,37 @@ def _build_searchable_text(title: str, company: str, skills: list[str], location
     return f"{title} {company} {' '.join(skills)} {location} {description[:3000]}"
 
 
+def _interleave_by_source(items: list[tuple[RawJob, str, Job | None]]) -> list[tuple[RawJob, str, Job | None]]:
+    """Round-robin interleave items by source so every company board is sampled fairly."""
+    buckets: dict[str, list[tuple[RawJob, str, Job | None]]] = {}
+    for entry in items:
+        buckets.setdefault(entry[0].source, []).append(entry)
+    ordered: list[tuple[RawJob, str, Job | None]] = []
+    idx = 0
+    while True:
+        added = False
+        for key in buckets:
+            bucket = buckets[key]
+            if idx < len(bucket):
+                ordered.append(bucket[idx])
+                added = True
+        if not added:
+            break
+        idx += 1
+    return ordered
+
+
 def run_ingestion(
     db: Session,
     sources: list[JobSource] | None = None,
     max_llm_parse: int | None = None,
     use_llm: bool = True,
+    max_jobs: int | None = None,
 ) -> IngestionStats:
     """Run one complete ingestion pass against all configured job sources."""
     settings = get_settings()
     llm_budget = max_llm_parse if max_llm_parse is not None else settings.max_llm_parse_jobs
+    job_cap = max_jobs if max_jobs is not None else settings.max_ingest_jobs
     active_sources = sources if sources is not None else build_default_sources()
 
     raw_jobs: list[RawJob] = []
@@ -100,11 +122,15 @@ def run_ingestion(
             continue
         to_process.append((raw, content_hash, existing))
 
+    if job_cap > 0 and len(to_process) > job_cap:
+        to_process = _interleave_by_source(to_process)[:job_cap]
+
     # Parse changed/new jobs (cap LLM parsing at max_llm_parse to keep cost low)
     parsed_items: list[tuple[RawJob, str, Job | None, JobParsed]] = []
     llm_used = 0
+    llm_active = use_llm and bool(settings.llm_api_key) and settings.llm_provider != "mock"
     for raw, content_hash, existing in to_process:
-        if use_llm and settings.llm_api_key and settings.llm_provider != "mock" and llm_used < llm_budget:
+        if llm_active and llm_used < llm_budget:
             try:
                 parsed = parse_structured(
                     prompt=f"Title: {raw.title}\nCompany: {raw.company}\nLocation: {raw.location}\nDescription:\n{raw.description[:5000]}",
@@ -115,6 +141,9 @@ def run_ingestion(
                 llm_used += 1
             except Exception as exc:
                 logger.warning("LLM parse failed for %s/%s, falling back to heuristic: %s", raw.source, raw.external_id, exc)
+                if getattr(exc, "status_code", None) in (401, 403, 404):
+                    logger.warning("Disabling LLM parsing for remainder of run due to status %s.", getattr(exc, "status_code", None))
+                    llm_active = False
                 parsed = heuristic_parse_job(raw.title, raw.description, raw.location, raw.remote)
         else:
             parsed = heuristic_parse_job(raw.title, raw.description, raw.location, raw.remote)

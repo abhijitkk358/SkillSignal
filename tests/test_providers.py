@@ -222,3 +222,41 @@ def test_gemini_embedding_passes_dimensions_and_normalizes(monkeypatch, tmp_path
     assert len(vecs[0]) == 1536
     norm_sq = sum(x * x for x in vecs[0])
     assert abs(norm_sq - 1.0) < 1e-4
+
+
+def test_embeddings_retries_on_429(monkeypatch, tmp_path: Path):
+    import app.embeddings as emb_mod
+
+    _reset_env(
+        monkeypatch,
+        tmp_path,
+        LLM_PROVIDER="mock",
+        EMBEDDING_PROVIDER="openai_compatible",
+        EMBEDDING_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai/",
+        EMBEDDING_API_KEY="gemini-key",
+        EMBEDDING_MODEL="gemini-embedding-001",
+        EMBEDDING_DIM="1536",
+    )
+
+    class _RateLimitErr(Exception):
+        status_code = 429
+
+    attempts = {"n": 0}
+
+    class _FakeEmbeddings:
+        def create(self, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] < 2:
+                raise _RateLimitErr("rate limit")
+            return SimpleNamespace(data=[SimpleNamespace(embedding=[1.0] * 1536)])
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.embeddings = _FakeEmbeddings()
+
+    monkeypatch.setattr(openai, "OpenAI", _FakeOpenAI)
+    monkeypatch.setattr(emb_mod.time, "sleep", lambda _s: None)
+
+    vecs = embed_texts(["retry test"])
+    assert attempts["n"] == 2
+    assert len(vecs[0]) == 1536
