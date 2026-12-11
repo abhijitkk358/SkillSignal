@@ -35,6 +35,12 @@ class Settings:
     max_llm_calls_per_day: int = 200
     extra_greenhouse_companies: tuple[str, ...] = ()
     extra_lever_companies: tuple[str, ...] = ()
+    extra_ashby_companies: tuple[str, ...] = ()
+    extra_smartrecruiters_companies: tuple[str, ...] = ()
+    adzuna_app_id: str = ""
+    adzuna_app_key: str = ""
+    adzuna_country: str = "in"
+    adzuna_query: str = "software engineer developer"
     cors_origins: tuple[str, ...] = ("*",)
 
 
@@ -111,6 +117,12 @@ def get_settings() -> Settings:
         max_llm_calls_per_day=int(os.getenv("MAX_LLM_CALLS_PER_DAY", "200")),
         extra_greenhouse_companies=_parse_csv_env("EXTRA_GREENHOUSE_COMPANIES"),
         extra_lever_companies=_parse_csv_env("EXTRA_LEVER_COMPANIES"),
+        extra_ashby_companies=_parse_csv_env("EXTRA_ASHBY_COMPANIES"),
+        extra_smartrecruiters_companies=_parse_csv_env("EXTRA_SMARTRECRUITERS_COMPANIES"),
+        adzuna_app_id=os.getenv("ADZUNA_APP_ID", "").strip(),
+        adzuna_app_key=os.getenv("ADZUNA_APP_KEY", "").strip(),
+        adzuna_country=os.getenv("ADZUNA_COUNTRY", "in").strip().lower() or "in",
+        adzuna_query=os.getenv("ADZUNA_QUERY", "software engineer developer").strip() or "software engineer developer",
         cors_origins=_parse_csv_env("CORS_ORIGINS") or ("*",),
     )
 

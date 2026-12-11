@@ -15,7 +15,17 @@ from app.limits import reset_limits
 from app.main import app
 from app.schemas import JobMatchItem
 from ingestion.run import run_ingestion
-from ingestion.sources import FetchResult, GreenhouseSource, JobSource, LeverSource, RawJob, build_default_sources
+from ingestion.sources import (
+    AdzunaSource,
+    AshbySource,
+    FetchResult,
+    GreenhouseSource,
+    JobSource,
+    LeverSource,
+    RawJob,
+    SmartRecruitersSource,
+    build_default_sources,
+)
 from matching.rank import top_skills_to_learn
 
 
@@ -256,3 +266,129 @@ def test_stats_endpoint_admin_protected(tmp_path: Path, monkeypatch):
             "chats": 2,
             "active_jobs": 1,
         }
+
+
+def test_ashby_smartrecruiters_and_adzuna_sources(tmp_path: Path, monkeypatch):
+    _setup_p12_env(
+        tmp_path,
+        monkeypatch,
+        EXTRA_ASHBY_COMPANIES="customashby",
+        EXTRA_SMARTRECRUITERS_COMPANIES="customsr",
+        ADZUNA_APP_ID="app123",
+        ADZUNA_APP_KEY="key456",
+        ADZUNA_COUNTRY="in",
+    )
+    sources = build_default_sources()
+    names = [s.source_name for s in sources]
+    assert "greenhouse:groww" in names
+    assert "ashby:sarvam" in names
+    assert "ashby:customashby" in names
+    assert "smartrecruiters:swiggy" in names
+    assert "smartrecruiters:customsr" in names
+    assert "adzuna:in" in names
+
+    class _MockATSClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            if "ashbyhq.com" in url:
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "jobs": [
+                            {
+                                "id": "a1",
+                                "title": "AI Backend Engineer",
+                                "location": "Bengaluru",
+                                "isRemote": False,
+                                "isListed": True,
+                                "descriptionPlain": "Python, FastAPI, Postgres.",
+                                "jobUrl": "https://jobs.ashbyhq.com/sarvam/a1",
+                            },
+                            {
+                                "id": "a2",
+                                "title": "Hidden Role",
+                                "isListed": False,
+                                "descriptionPlain": "Should be skipped",
+                            },
+                        ]
+                    },
+                )
+            if "smartrecruiters.com" in url and url.endswith("/postings?limit=12"):
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "content": [
+                            {
+                                "id": "sr1",
+                                "name": "SDE I Backend",
+                                "company": {"name": "SWIGGY"},
+                                "location": {"fullLocation": "Bengaluru, KA, India", "remote": False},
+                            }
+                        ]
+                    },
+                )
+            if "smartrecruiters.com" in url and "/postings/sr1" in url:
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "postingUrl": "https://jobs.smartrecruiters.com/SWIGGY/sr1",
+                        "jobAd": {
+                            "sections": {
+                                "jobDescription": {"text": "<p>Build scalable Java &amp; Python microservices.</p>"},
+                                "qualifications": {"text": "<p>SQL and Docker required.</p>"},
+                            }
+                        },
+                    },
+                )
+            if "adzuna.com" in url:
+                assert params["app_id"] == "app123"
+                assert params["app_key"] == "key456"
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "results": [
+                            {
+                                "id": "ad1",
+                                "title": "Junior Python Engineer",
+                                "company": {"display_name": "Acme India"},
+                                "location": {"display_name": "Pune, Maharashtra"},
+                                "description": "<p>Python FastAPI SQL</p>",
+                                "redirect_url": "https://www.adzuna.in/details/ad1",
+                                "salary_min": 900000,
+                                "salary_max": 1200000,
+                            }
+                        ]
+                    },
+                )
+            return SimpleNamespace(status_code=404, json=lambda: {})
+
+    monkeypatch.setattr(httpx, "Client", _MockATSClient)
+
+    ashby_res = AshbySource("sarvam").fetch()
+    assert ashby_res.ok is True and len(ashby_res.jobs) == 1
+    assert ashby_res.jobs[0].company == "Sarvam"
+    assert ashby_res.jobs[0].location == "Bengaluru"
+
+    sr_res = SmartRecruitersSource("swiggy").fetch()
+    assert sr_res.ok is True and len(sr_res.jobs) == 1
+    assert sr_res.jobs[0].company == "Swiggy"
+    assert "Java & Python microservices" in sr_res.jobs[0].description
+
+    az_res = AdzunaSource(app_id="app123", app_key="key456", country="in").fetch()
+    assert az_res.ok is True and len(az_res.jobs) == 1
+    assert az_res.jobs[0].salary_min == 900000
+    assert az_res.jobs[0].location == "Pune, Maharashtra"
+
+    # Without Adzuna credentials, AdzunaSource is not included
+    monkeypatch.delenv("ADZUNA_APP_ID", raising=False)
+    monkeypatch.delenv("ADZUNA_APP_KEY", raising=False)
+    clear_settings_cache()
+    assert all(not s.source_name.startswith("adzuna:") for s in build_default_sources())
