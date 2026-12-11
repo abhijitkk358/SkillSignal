@@ -188,3 +188,37 @@ def test_hosted_embeddings_and_startup_dimension_validation_and_log(monkeypatch,
     with pytest.raises(ValueError, match="Embedding dimension mismatch"):
         with TestClient(app):
             pass
+
+
+def test_gemini_embedding_passes_dimensions_and_normalizes(monkeypatch, tmp_path: Path):
+    _reset_env(
+        monkeypatch,
+        tmp_path,
+        LLM_PROVIDER="mock",
+        EMBEDDING_PROVIDER="openai_compatible",
+        EMBEDDING_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai/",
+        EMBEDDING_API_KEY="gemini-key",
+        EMBEDDING_MODEL="gemini-embedding-001",
+        EMBEDDING_DIM="1536",
+    )
+
+    seen_calls: list[dict] = []
+
+    class _FakeEmbeddings:
+        def create(self, **kwargs):
+            seen_calls.append(kwargs)
+            dim = int(kwargs.get("dimensions", 3072))
+            return SimpleNamespace(data=[SimpleNamespace(embedding=[3.0] * dim) for _ in kwargs["input"]])
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.embeddings = _FakeEmbeddings()
+
+    monkeypatch.setattr(openai, "OpenAI", _FakeOpenAI)
+
+    vecs = embed_texts(["hello gemini"])
+    assert seen_calls[0]["model"] == "gemini-embedding-001"
+    assert seen_calls[0]["dimensions"] == 1536
+    assert len(vecs[0]) == 1536
+    norm_sq = sum(x * x for x in vecs[0])
+    assert abs(norm_sq - 1.0) < 1e-4

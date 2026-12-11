@@ -78,9 +78,13 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
         client = OpenAI(**client_kwargs)
         all_vectors: list[list[float]] = []
         batch_size = 64
+        pass_dimensions = settings.embedding_model.startswith("gemini-embedding")
         for i in range(0, len(cleaned), batch_size):
             batch = [item[:8000] for item in cleaned[i : i + batch_size]]
-            resp = client.embeddings.create(model=settings.embedding_model, input=batch)
+            create_kwargs: dict[str, Any] = {"model": settings.embedding_model, "input": batch}
+            if pass_dimensions:
+                create_kwargs["dimensions"] = settings.embedding_dim
+            resp = client.embeddings.create(**create_kwargs)
             for item in resp.data:
                 vec = list(item.embedding)
                 if len(vec) != settings.embedding_dim:
@@ -89,6 +93,11 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
                         f"but provider '{settings.embedding_provider}' model '{settings.embedding_model}' "
                         f"returned {len(vec)} dimensions."
                     )
+                if pass_dimensions:
+                    arr = np.asarray(vec, dtype=np.float32)
+                    norm = float(np.linalg.norm(arr))
+                    if norm > 0:
+                        vec = (arr / norm).tolist()
                 all_vectors.append(vec)
         return all_vectors
 
