@@ -22,6 +22,8 @@ def test_readme_sections_and_no_fabricated_results():
 
     assert "[DEPLOY.md](DEPLOY.md)" in readme
     assert "[PRIVACY.md](PRIVACY.md)" in readme
+    assert "/auth/guest" in readme
+    assert "Bearer Auth" in readme
 
     results_missing = not (root / "evals" / "RESULTS.md").exists() and not (root / "evals" / "GROUNDEDNESS.md").exists()
     if results_missing:

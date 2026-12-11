@@ -175,7 +175,7 @@ def test_hosted_embeddings_and_startup_dimension_validation_and_log(monkeypatch,
         assert client.get("/health").status_code == 200
 
     startup_logs = [rec.message for rec in caplog.records if "SkillSignal startup:" in rec.message]
-    assert len(startup_logs) >= 1
+    assert len(startup_logs) == 1
     assert "embedding_provider=openai_compatible" in startup_logs[-1]
     assert "embedding_model=text-embedding-004" in startup_logs[-1]
     assert "embedding_dim=768" in startup_logs[-1]

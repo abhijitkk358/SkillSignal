@@ -19,9 +19,19 @@ from ui.api_client import resolve_api_base_url, send_with_wakeup_retry
 def test_dockerfile_and_render_yaml_production_hardening():
     root = Path(__file__).resolve().parent.parent
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM python:3.13-slim" in dockerfile
     assert "USER app" in dockerfile
     assert "--reload" not in dockerfile
     assert "${PORT:-8000}" in dockerfile
+
+    ci_wf = yaml.safe_load((root / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8"))
+    setup_py = next(s for s in ci_wf["jobs"]["test"]["steps"] if s.get("uses", "").startswith("actions/setup-python"))
+    assert str(setup_py["with"]["python-version"]) == "3.13"
+
+    smoke = (root / "scripts" / "smoke_test.sh").read_text(encoding="utf-8")
+    assert "X-Admin-Key" in smoke
+    assert "/auth/guest" in smoke
+    assert "Authorization: Bearer" in smoke
 
     render_cfg = yaml.safe_load((root / "render.yaml").read_text(encoding="utf-8"))
     svc = render_cfg["services"][0]

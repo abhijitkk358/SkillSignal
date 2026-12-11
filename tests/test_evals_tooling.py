@@ -108,7 +108,9 @@ def test_graded_metrics_and_bootstrap_ci():
     assert hit_rate_at_k([3], grades, k=10) == 0.0
 
     ci = bootstrap_ci([0.5, 0.75, 1.0, 0.8], n_boot=500, seed=7)
-    assert ci["ci_low"] <= ci["mean"] <= ci["ci_high"]
+    assert ci["mean"] == round((0.5 + 0.75 + 1.0 + 0.8) / 4, 4)
+    assert 0.5 <= ci["ci_low"] < ci["mean"] < ci["ci_high"] <= 1.0
+    assert bootstrap_ci([0.8], n_boot=100) == {"mean": 0.8, "ci_low": 0.8, "ci_high": 0.8}
 
 
 def test_pool_label_resume_and_evaluate_pipeline(tmp_path: Path):

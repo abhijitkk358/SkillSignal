@@ -16,7 +16,7 @@ SkillSignal is a production-ready AI job-matching and career assistant built wit
 flowchart LR
     Sources["Job Sources\n(Greenhouse, Lever, Remotive)"] --> Ingest["Ingestion Worker\n(hash, dedupe, parse, embed, upsert)"]
     Ingest --> DB[("Postgres 16 + pgvector\n(HNSW + GIN indexes)")]
-    UI["Streamlit UI\n(Sample Resume, India/Fresher Filters, Chat)"] <--> API["FastAPI Backend\n(CORS, Admin Key, Rate Limiter, Daily Budget)"]
+    UI["Streamlit UI\n(Guest Auth, Sample Resume, India/Fresher Filters, Chat)"] <--> API["FastAPI Backend\n(CORS, Bearer Auth, Admin Key, Rate Limiter, Daily Budget)"]
     API <--> DB
     API <--> Agent["4-Tool Agent Loop\n(search_jobs, match_resume, skill_gap, save_preference)"]
     Agent --> Guardrail["Runtime Groundedness Guardrail\n(strip ungrounded URLs, flag violations)"]
@@ -37,7 +37,7 @@ TODO: run evals
 
 - **Why Reciprocal Rank Fusion (RRF):** Cosine vector distance captures semantic similarity (e.g., *REST APIs* vs *backend services*) while full-text search catches exact stack terms (*FastAPI*, *pgvector*). RRF merges rank positions (`1 / (60 + rank)`) cleanly without brittle score-scale normalization across Postgres `ts_rank_cd` and cosine distance.
 - **Why OR-semantics Full-Text Search:** Resume-derived queries typically include 10–25 skills. Postgres `websearch_to_tsquery` defaults to `AND`, returning zero hits whenever a job lacks even one skill. Tokenizing, deduplicating, sanitizing, capping at 30 terms, and joining with `|` in `to_tsquery('english', ...)` preserves high recall while `ts_rank_cd` ranks multi-skill matches higher.
-- **Why Auth + Rate Limits + Daily Budget:** Admin-only endpoints (`/ingest`, `/stats`) require constant-time `X-Admin-Key` verification (disabled with `403` when unset), user data endpoints (`/me`, `/me/export`) enforce authenticated identity checks (ready for P6 bearer tokens), and sliding-window rate limits + `MAX_LLM_CALLS_PER_DAY` protect free-tier LLM quotas by falling back gracefully to deterministic parsing/planning.
+- **Why Auth + Rate Limits + Daily Budget:** Guest sessions are provisioned via IP-rate-limited `POST /auth/guest` (storing only SHA-256 token hashes in `user_tokens`) and every user endpoint (`/resume`, `/match`, `/feedback`, `/chat`, `/me`, `/me/export`) derives `current_user` strictly from `Authorization: Bearer <token>` with no client-supplied `user_id`. Admin-only endpoints (`/ingest`, `/stats`) require constant-time `X-Admin-Key` verification (disabled with `403` when unset), and sliding-window rate limits + `MAX_LLM_CALLS_PER_DAY` protect free-tier LLM quotas by falling back gracefully to deterministic parsing/planning.
 - **Why a Runtime Grounding Guardrail:** System prompts alone do not stop LLMs from fabricating links or company names under adversarial prompts. Enforcing URL and `Title at Company` verification in `agent/agent.py` strips ungrounded links (`[link removed: not from search results]`) and flags violations before returning any response.
 
 ---
@@ -62,10 +62,10 @@ docker compose up --build -d
 docker compose ps
 ```
 
-Run the end-to-end smoke test against the running Compose stack:
+Run the end-to-end smoke test against the running Compose stack (requires `ADMIN_API_KEY` in `.env` or environment):
 
 ```bash
-bash scripts/smoke_test.sh
+ADMIN_API_KEY=your-admin-key bash scripts/smoke_test.sh
 ```
 
 - FastAPI docs: `http://localhost:18000/docs`
