@@ -242,12 +242,13 @@ def test_embeddings_retries_on_429(monkeypatch, tmp_path: Path):
         status_code = 429
 
     attempts = {"n": 0}
+    slept: list[float] = []
 
     class _FakeEmbeddings:
         def create(self, **kwargs):
             attempts["n"] += 1
             if attempts["n"] < 2:
-                raise _RateLimitErr("rate limit")
+                raise _RateLimitErr("Quota exceeded. Please retry in 14.2s.")
             return SimpleNamespace(data=[SimpleNamespace(embedding=[1.0] * 1536)])
 
     class _FakeOpenAI:
@@ -255,8 +256,9 @@ def test_embeddings_retries_on_429(monkeypatch, tmp_path: Path):
             self.embeddings = _FakeEmbeddings()
 
     monkeypatch.setattr(openai, "OpenAI", _FakeOpenAI)
-    monkeypatch.setattr(emb_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(emb_mod.time, "sleep", slept.append)
 
     vecs = embed_texts(["retry test"])
     assert attempts["n"] == 2
+    assert slept == [16.0]
     assert len(vecs[0]) == 1536

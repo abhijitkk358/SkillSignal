@@ -182,12 +182,21 @@ def ingest_jobs(
 ) -> IngestResponse:
     _require_admin_key(x_admin_key)
     req = payload or IngestRequest()
-    stats = run_ingestion(
-        db=db,
-        max_llm_parse=req.max_llm_parse,
-        use_llm=req.use_llm,
-        max_jobs=req.max_jobs,
-    )
+    try:
+        stats = run_ingestion(
+            db=db,
+            max_llm_parse=req.max_llm_parse,
+            use_llm=req.use_llm,
+            max_jobs=req.max_jobs,
+        )
+    except Exception as exc:
+        if getattr(exc, "status_code", None) == 429:
+            raise HTTPException(
+                status_code=429,
+                detail="Embedding provider rate limit reached; wait ~30 seconds and retry ingestion.",
+                headers={"Retry-After": "30"},
+            ) from exc
+        raise
     return IngestResponse(
         fetched=stats.fetched,
         inserted=stats.inserted,

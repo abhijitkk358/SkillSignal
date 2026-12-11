@@ -54,6 +54,13 @@ def _local_embed(text: str, dim: int) -> list[float]:
     return vec.tolist()
 
 
+def _extract_retry_seconds(exc: Exception, default_wait: float) -> float:
+    match = re.search(r"retry in\s+(\d+(?:\.\d+)?)s", str(exc), re.I)
+    if match:
+        return min(max(default_wait, math.ceil(float(match.group(1))) + 1.0), 35.0)
+    return default_wait
+
+
 def embed_texts(texts: list[str]) -> list[list[float]]:
     """Embed a batch of texts into vectors of dimension `settings.embedding_dim`."""
     if not texts:
@@ -78,7 +85,7 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
             client_kwargs["base_url"] = base_url
         client = OpenAI(**client_kwargs)
         all_vectors: list[list[float]] = []
-        batch_size = 50
+        batch_size = 40
         pass_dimensions = settings.embedding_model.startswith("gemini-embedding")
         for i in range(0, len(cleaned), batch_size):
             batch = [item[:8000] for item in cleaned[i : i + batch_size]]
@@ -93,7 +100,8 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
                 except Exception as exc:
                     status = getattr(exc, "status_code", None)
                     if status == 429 and attempt < 3:
-                        time.sleep(2.0 * (attempt + 1))
+                        wait_s = _extract_retry_seconds(exc, 2.0 * (attempt + 1))
+                        time.sleep(wait_s)
                         continue
                     raise
             assert resp is not None
