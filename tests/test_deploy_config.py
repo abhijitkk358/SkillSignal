@@ -33,6 +33,10 @@ def test_dockerfile_and_render_yaml_production_hardening():
     assert "/auth/guest" in smoke
     assert "Authorization: Bearer" in smoke
 
+    ui_entry = (root / "ui" / "streamlit_app.py").read_text(encoding="utf-8")
+    assert "sys.path.insert(0, _ROOT_DIR)" in ui_entry
+    assert ui_entry.index("sys.path.insert") < ui_entry.index("from ui.api_client import")
+
     render_cfg = yaml.safe_load((root / "render.yaml").read_text(encoding="utf-8"))
     svc = render_cfg["services"][0]
     assert svc["healthCheckPath"] == "/health"
