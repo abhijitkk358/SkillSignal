@@ -75,7 +75,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "key": {"type": "string"},
-                    "value": {"type": ["string", "boolean", "number"]},
+                    "value": {
+                        "type": "string",
+                        "description": "Preference value (e.g. 'true', 'false', '120000', or 'NYC')",
+                    },
                 },
                 "required": ["key", "value"],
             },
@@ -156,6 +159,19 @@ def tool_skill_gap(db: Session, user_id: int, job_id: int) -> dict[str, Any]:
     }
 
 
+def _coerce_pref_value(value: Any) -> Any:
+    if isinstance(value, str):
+        stripped = value.strip()
+        lowered = stripped.lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+        if stripped.isdigit():
+            return int(stripped)
+    return value
+
+
 def tool_save_preference(db: Session, user_id: int, key: str, value: Any) -> dict[str, Any]:
     user = db.get(User, user_id)
     if user is None:
@@ -170,7 +186,7 @@ def tool_save_preference(db: Session, user_id: int, key: str, value: Any) -> dic
 
     prefs = dict(memory.preferences or {})
     norm_key = "salary_min" if key == "min_salary" else key
-    prefs[norm_key] = value
+    prefs[norm_key] = _coerce_pref_value(value)
     memory.preferences = prefs
     memory.summary = "; ".join(f"{k}: {v}" for k, v in sorted(prefs.items()))
     memory.updated_at = datetime.now(timezone.utc)

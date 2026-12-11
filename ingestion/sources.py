@@ -48,7 +48,7 @@ def clean_html(raw_html: str | None) -> str:
     """Convert HTML job descriptions into clean readable plain text."""
     if not raw_html:
         return ""
-    unescaped = html.unescape(raw_html)
+    unescaped = html.unescape(raw_html[:40000])
     soup = BeautifulSoup(unescaped, "html.parser")
     text = soup.get_text(separator=" ", strip=True)
     return " ".join(text.split())

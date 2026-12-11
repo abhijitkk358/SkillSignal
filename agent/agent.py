@@ -350,6 +350,11 @@ def run_agent_chat(
             return _deterministic_agent_turn(
                 db=db, user_id=user_id, message=message, memory=memory, limited_mode=True
             )
+        except Exception as exc:
+            logger.warning("LLM tool-calling failed (%s); falling back to deterministic planner", type(exc).__name__)
+            return _deterministic_agent_turn(
+                db=db, user_id=user_id, message=message, memory=memory, limited_mode=True
+            )
         if not resp.tool_calls:
             final_answer = resp.content.strip()
             break

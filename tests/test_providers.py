@@ -262,3 +262,41 @@ def test_embeddings_retries_on_429(monkeypatch, tmp_path: Path):
     assert attempts["n"] == 2
     assert slept == [16.0]
     assert len(vecs[0]) == 1536
+
+
+def test_tool_schemas_single_type_and_agent_chat_fallback_on_provider_error(monkeypatch, tmp_path: Path):
+    from agent.agent import run_agent_chat
+    from agent.tools import tool_save_preference
+    from app.db import get_session_factory, init_db
+    from app.models import Base
+
+    for schema in TOOL_SCHEMAS:
+        props = schema["function"]["parameters"].get("properties", {})
+        for pdef in props.values():
+            if "type" in pdef:
+                assert isinstance(pdef["type"], str)
+
+    _reset_env(
+        monkeypatch,
+        tmp_path,
+        LLM_PROVIDER="openai_compatible",
+        LLM_MODEL="gemini-3.5-flash-lite",
+        LLM_API_KEY="gemini-key",
+        EMBEDDING_PROVIDER="local",
+        EMBEDDING_DIM="384",
+    )
+    init_db()
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        saved = tool_save_preference(db, user_id=1, key="remote_only", value="true")
+        assert saved["preferences"]["remote_only"] is True
+        saved_sal = tool_save_preference(db, user_id=1, key="salary_min", value="120000")
+        assert saved_sal["preferences"]["salary_min"] == 120000
+
+        def broken_llm(*args, **kwargs):
+            raise _FakeBadRequestError("400 tool schema error")
+
+        monkeypatch.setattr("agent.agent.call_llm_with_tools", broken_llm)
+        resp = run_agent_chat(db=db, user_id=1, message="find python jobs")
+        assert resp.limited_mode is True
+        assert resp.grounded is True

@@ -94,6 +94,7 @@ with st.sidebar:
                 "POST",
                 "/ingest",
                 timeout=180.0,
+                max_attempts=1,
                 headers={"X-Admin-Key": admin_key_input} if admin_key_input else {},
                 json={"max_llm_parse": 0, "use_llm": False},
             )
