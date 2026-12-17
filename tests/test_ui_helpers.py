@@ -10,6 +10,7 @@ from ui.helpers import (
     score_tier,
     toggle_saved_job,
 )
+from ui.spatial_map import build_spatial_nodes, render_spatial_map_html
 
 
 def test_format_source_label():
@@ -69,3 +70,58 @@ def test_streamlit_app_parses_cleanly():
     app_path = Path(__file__).resolve().parent.parent / "ui" / "streamlit_app.py"
     source = app_path.read_text(encoding="utf-8")
     ast.parse(source)
+
+
+def test_build_spatial_nodes_and_html():
+    matches = [
+        {
+            "job_id": 10,
+            "title": "Backend Intern</script><script>alert(1)</script>",
+            "company": "Cred",
+            "location": "Bengaluru, India",
+            "remote": False,
+            "seniority": "intern",
+            "source": "lever:cred",
+            "salary_min": 600000,
+            "salary_max": 800000,
+            "search_score": 0.91,
+            "skill_overlap": 0.75,
+            "final_score": 0.84,
+            "matched_skills": ["python", "sql"],
+            "missing_skills": ["docker"],
+            "url": "javascript:alert(1)",
+        }
+    ]
+    osa = [
+        {
+            "job_id": 10,
+            "title": "Backend Intern",
+            "company": "Cred",
+            "location": "Bengaluru, India",
+            "remote": False,
+            "seniority": "intern",
+            "source": "lever:cred",
+            "search_score": 0.91,
+            "skill_overlap": 0.75,
+            "final_score": 0.84,
+            "matched_skills": ["python", "sql"],
+            "missing_skills": ["docker"],
+            "one_skill_away": "docker",
+            "url": "https://jobs.lever.co/cred/10",
+        }
+    ]
+    nodes = build_spatial_nodes(matches, osa, saved_jobs={"10": {}})
+    assert len(nodes) == 1
+    node = nodes[0]
+    assert node["one_skill_away"] == "docker"
+    assert node["is_india_remote"] is True
+    assert node["is_saved"] is True
+    assert node["source"] == "Lever"
+    assert node["url"] == "https://jobs.lever.co/cred/10"
+
+    html_doc = render_spatial_map_html(nodes, resume_skills=["python", "sql"])
+    assert "sv-shell" in html_doc
+    assert "Cred" in html_doc
+    assert "<script>alert(1)</script>" not in html_doc
+    assert "\\u003cscript\\u003e" not in html_doc or "Backend Intern" in html_doc
+    assert "javascript:alert(1)" not in html_doc

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 _ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if _ROOT_DIR not in sys.path:
@@ -23,6 +24,7 @@ from ui.helpers import (
     score_tier,
     toggle_saved_job,
 )
+from ui.spatial_map import build_spatial_nodes, render_spatial_map_html
 
 API_BASE_URL = resolve_api_base_url(getattr(st, "secrets", None))
 
@@ -41,17 +43,36 @@ st.set_page_config(
 
 CUSTOM_CSS = """
 <style>
+[data-testid="stAppViewContainer"] {
+    background:
+        radial-gradient(920px 520px at 10% 6%, rgba(99, 102, 241, 0.24), transparent 62%),
+        radial-gradient(760px 460px at 88% 12%, rgba(16, 185, 129, 0.14), transparent 60%),
+        radial-gradient(840px 520px at 52% 96%, rgba(56, 189, 248, 0.14), transparent 65%),
+        #050814;
+}
+[data-testid="stHeader"] {
+    background: transparent !important;
+}
+[data-testid="stSidebar"] {
+    background: rgba(10, 15, 32, 0.62) !important;
+    backdrop-filter: blur(28px) saturate(180%) !important;
+    -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.14) !important;
+}
 .block-container {
-    padding-top: 1.4rem;
+    padding-top: 1.35rem;
     padding-bottom: 2.5rem;
-    max-width: 1380px;
+    max-width: 1400px;
 }
 .ss-hero {
-    background: linear-gradient(135deg, rgba(99,102,241,0.18) 0%, rgba(16,185,129,0.12) 100%);
-    border: 1px solid rgba(148,163,184,0.22);
-    border-radius: 16px;
-    padding: 1.25rem 1.5rem;
+    background: linear-gradient(145deg, rgba(255,255,255,0.09) 0%, rgba(99,102,241,0.12) 48%, rgba(16,185,129,0.08) 100%);
+    backdrop-filter: blur(26px) saturate(180%);
+    -webkit-backdrop-filter: blur(26px) saturate(180%);
+    border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 24px;
+    padding: 1.3rem 1.6rem;
     margin-bottom: 1.1rem;
+    box-shadow: 0 22px 48px -14px rgba(2,6,23,0.72), inset 0 1px 0 rgba(255,255,255,0.24);
 }
 .ss-hero-badge {
     display: inline-block;
@@ -59,19 +80,21 @@ CUSTOM_CSS = """
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-    color: #A5B4FC;
-    background: rgba(99,102,241,0.18);
-    border: 1px solid rgba(99,102,241,0.35);
-    padding: 0.22rem 0.65rem;
+    color: #C7D2FE;
+    background: rgba(99,102,241,0.22);
+    border: 1px solid rgba(165,180,252,0.42);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.22);
+    padding: 0.24rem 0.75rem;
     border-radius: 999px;
-    margin-bottom: 0.45rem;
+    margin-bottom: 0.5rem;
 }
 .ss-hero-title {
-    font-size: 1.85rem;
+    font-size: 1.9rem;
     font-weight: 700;
     color: #F8FAFC;
     margin: 0 0 0.25rem 0;
-    line-height: 1.2;
+    line-height: 1.18;
+    letter-spacing: -0.02em;
 }
 .ss-hero-sub {
     color: #CBD5E1;
@@ -81,29 +104,78 @@ CUSTOM_CSS = """
 .ss-kpi-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.75rem;
-    margin-bottom: 1.1rem;
+    gap: 0.8rem;
+    margin-bottom: 1.15rem;
 }
 @media (max-width: 900px) {
     .ss-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .ss-kpi {
-    background: rgba(17,24,39,0.85);
-    border: 1px solid rgba(148,163,184,0.16);
-    border-radius: 12px;
-    padding: 0.75rem 1rem;
+    background: linear-gradient(155deg, rgba(255,255,255,0.075) 0%, rgba(255,255,255,0.025) 100%);
+    backdrop-filter: blur(22px) saturate(170%);
+    -webkit-backdrop-filter: blur(22px) saturate(170%);
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 18px;
+    padding: 0.82rem 1.05rem;
+    box-shadow: 0 14px 34px -12px rgba(2,6,23,0.6), inset 0 1px 0 rgba(255,255,255,0.2);
+    transition: transform 0.22s ease, border-color 0.22s ease;
+}
+.ss-kpi:hover {
+    transform: translateY(-2px);
+    border-color: rgba(165,180,252,0.42);
 }
 .ss-kpi-label {
-    font-size: 0.73rem;
+    font-size: 0.72rem;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.06em;
     color: #94A3B8;
-    margin-bottom: 0.2rem;
+    margin-bottom: 0.22rem;
 }
 .ss-kpi-val {
-    font-size: 1.15rem;
+    font-size: 1.14rem;
     font-weight: 700;
     color: #F8FAFC;
+}
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background: linear-gradient(160deg, rgba(255,255,255,0.065) 0%, rgba(15,23,42,0.44) 100%) !important;
+    backdrop-filter: blur(24px) saturate(175%) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(175%) !important;
+    border: 1px solid rgba(255,255,255,0.14) !important;
+    border-radius: 20px !important;
+    box-shadow: 0 18px 40px -14px rgba(2,6,23,0.65), inset 0 1px 0 rgba(255,255,255,0.18) !important;
+    transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s ease, box-shadow 0.22s ease;
+}
+[data-testid="stVerticalBlockBorderWrapper"]:hover {
+    border-color: rgba(165,180,252,0.34) !important;
+    box-shadow: 0 22px 48px -12px rgba(2,6,23,0.78), 0 0 0 1px rgba(129,140,248,0.14), inset 0 1px 0 rgba(255,255,255,0.24) !important;
+}
+div[data-baseweb="tab-list"] {
+    background: rgba(255,255,255,0.05) !important;
+    backdrop-filter: blur(20px) saturate(175%) !important;
+    -webkit-backdrop-filter: blur(20px) saturate(175%) !important;
+    border: 1px solid rgba(255,255,255,0.15) !important;
+    border-radius: 999px !important;
+    padding: 0.26rem 0.34rem !important;
+    gap: 0.2rem !important;
+    box-shadow: 0 12px 28px -10px rgba(2,6,23,0.55), inset 0 1px 0 rgba(255,255,255,0.18) !important;
+}
+div[data-baseweb="tab-list"] button[data-baseweb="tab"] {
+    border-radius: 999px !important;
+    padding: 0.36rem 0.72rem !important;
+    font-size: 0.83rem !important;
+    font-weight: 600 !important;
+    color: #CBD5E1 !important;
+    border: 1px solid transparent !important;
+    transition: all 0.18s ease !important;
+}
+div[data-baseweb="tab-list"] button[data-baseweb="tab"][aria-selected="true"] {
+    background: rgba(99,102,241,0.32) !important;
+    color: #FFFFFF !important;
+    border: 1px solid rgba(165,180,252,0.52) !important;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.28) !important;
+}
+div[data-baseweb="tab-highlight"] {
+    display: none !important;
 }
 .ss-card-head {
     display: flex;
@@ -178,9 +250,24 @@ CUSTOM_CSS = """
     color: #FDE68A;
 }
 .stButton > button, .stLinkButton > a {
-    padding: 0.35rem 0.55rem !important;
+    padding: 0.35rem 0.6rem !important;
     font-size: 0.83rem !important;
-    border-radius: 10px !important;
+    border-radius: 999px !important;
+    background: rgba(255,255,255,0.065) !important;
+    backdrop-filter: blur(14px) !important;
+    -webkit-backdrop-filter: blur(14px) !important;
+    border: 1px solid rgba(255,255,255,0.16) !important;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.16) !important;
+    transition: transform 0.18s ease, border-color 0.18s ease, background 0.18s ease !important;
+}
+.stButton > button:hover, .stLinkButton > a:hover {
+    transform: translateY(-1px);
+    background: rgba(99,102,241,0.22) !important;
+    border-color: rgba(165,180,252,0.48) !important;
+}
+.stButton > button[kind="primary"] {
+    background: linear-gradient(135deg, rgba(99,102,241,0.88), rgba(79,70,229,0.92)) !important;
+    border-color: rgba(199,210,254,0.55) !important;
 }
 </style>
 """
@@ -432,10 +519,10 @@ saved_dict: dict[str, dict[str, Any]] = st.session_state["saved_jobs"]
 st.markdown(
     """
     <div class="ss-hero">
-        <div class="ss-hero-badge">AI Career Copilot · pgvector + OR-FTS + 5-Tool Grounded Agent</div>
+        <div class="ss-hero-badge">Spatial Career Workspace · pgvector + OR-FTS + 5-Tool Grounded Agent</div>
         <div class="ss-hero-title">SkillSignal</div>
         <p class="ss-hero-sub">
-            Upload your resume, discover personalised India &amp; remote engineering matches, spot one-skill-away opportunities, and chat with a strictly grounded career copilot.
+            Upload your resume, explore India &amp; remote roles in a spatial skill landscape, catch one-skill-away matches, and chat with a strictly grounded career copilot.
         </p>
     </div>
     """,
@@ -469,10 +556,11 @@ st.markdown(
 col_main, col_chat = st.columns([1.38, 1.0], gap="large")
 
 with col_main:
-    tab_matches, tab_osa, tab_saved, tab_resume = st.tabs(
+    tab_matches, tab_map, tab_osa, tab_saved, tab_resume = st.tabs(
         [
             f"🎯 Matches ({len(matches_list)})",
-            f"⚡ 1-Skill Away ({len(osa_list)})",
+            "🌌 Spatial Map",
+            f"⚡ 1-Away ({len(osa_list)})",
             f"🔖 Saved ({len(saved_dict)})",
             "📄 Resume",
         ]
@@ -610,6 +698,14 @@ with col_main:
                 st.caption("No matches found for those filters. Try widening filters or running ingestion in Sidebar -> Admin & API Settings.")
             for item in matches_list:
                 _render_job_card(item, key_prefix="m", auth_headers=auth_headers, saved_jobs=saved_dict)
+
+    with tab_map:
+        spatial_nodes = build_spatial_nodes(matches_list, osa_list, saved_jobs=saved_dict)
+        if not spatial_nodes:
+            st.info("Load your resume (or click **Try with a sample resume** in Matches) to plot roles in the Spatial Job Map.")
+        else:
+            st.caption("Interactive visionOS spatial job map — pan, zoom, filter nodes, and click any orb to inspect skills and apply.")
+            components.html(render_spatial_map_html(spatial_nodes, parsed_profile.get("skills")), height=535)
 
     with tab_osa:
         if not osa_list:
