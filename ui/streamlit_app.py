@@ -177,6 +177,11 @@ CUSTOM_CSS = """
     font-size: 0.84rem;
     color: #FDE68A;
 }
+.stButton > button, .stLinkButton > a {
+    padding: 0.35rem 0.55rem !important;
+    font-size: 0.83rem !important;
+    border-radius: 10px !important;
+}
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
@@ -257,10 +262,13 @@ def _render_job_card(
     saved_jobs: dict[str, dict[str, Any]],
 ) -> None:
     job_id = int(item["job_id"])
+    company_str = str(item.get("company", "") or "").strip()
     score_label, score_color = score_tier(float(item.get("final_score", 0.0)))
     loc_raw = "Remote" if item.get("remote") else (item.get("location") or "Unspecified")
     sen_raw = str(item.get("seniority") or "mid").capitalize()
     source_badge = format_source_label(item.get("source"))
+    if company_str and f"· {company_str}".lower() in source_badge.lower():
+        source_badge = source_badge.split("·", 1)[0].strip()
     salary_str = format_salary_range(
         item.get("salary_min"),
         item.get("salary_max"),
@@ -305,7 +313,7 @@ def _render_job_card(
             f"Feedback `{float(item.get('feedback_boost', 0.0)):+.2f}` · Job `#{job_id}`"
         )
 
-        a1, a2, a3, a4, a5 = st.columns([1.15, 0.85, 0.85, 1.05, 1.15])
+        a1, a2, a3, a4, a5 = st.columns([1.05, 0.9, 0.9, 1.0, 0.95], gap="small")
         url = str(item.get("url") or "").strip()
         if url.startswith(("http://", "https://")):
             a1.link_button("Apply", url, use_container_width=True)
@@ -318,10 +326,10 @@ def _render_job_card(
             st.session_state.pop("latest_matches", None)
             st.rerun()
         is_saved = str(job_id) in saved_jobs
-        if a4.button("Saved ✓" if is_saved else "Save", key=f"{key_prefix}_sv_{job_id}", use_container_width=True):
+        if a4.button("Saved" if is_saved else "Save", key=f"{key_prefix}_sv_{job_id}", use_container_width=True):
             toggle_saved_job(saved_jobs, item)
             st.rerun()
-        if a5.button("Skill Gap", key=f"{key_prefix}_gap_{job_id}", use_container_width=True):
+        if a5.button("Gap", key=f"{key_prefix}_gap_{job_id}", help="Ask Career Copilot to check your skill gap", use_container_width=True):
             st.session_state["pending_prompt"] = f"Check skill gap for job #{job_id}"
             st.rerun()
 
@@ -464,9 +472,9 @@ with col_main:
     tab_matches, tab_osa, tab_saved, tab_resume = st.tabs(
         [
             f"🎯 Matches ({len(matches_list)})",
-            f"⚡ One Skill Away ({len(osa_list)})",
+            f"⚡ 1-Skill Away ({len(osa_list)})",
             f"🔖 Saved ({len(saved_dict)})",
-            "📄 Resume Studio",
+            "📄 Resume",
         ]
     )
 
@@ -532,7 +540,7 @@ with col_main:
         if not parsed_profile:
             with st.container(border=True):
                 st.markdown("#### Get Started in 1 Click")
-                st.write("Upload your resume in the **Resume Studio** tab, or try our built-in Bengaluru CS fresher profile right now:")
+                st.write("Upload your resume in the **Resume** tab, or try our built-in Bengaluru CS fresher profile right now:")
                 if st.button("⚡ Try with a sample resume", type="primary", key="demo_resume_hero"):
                     res = api_request("POST", "/resume", timeout=60.0, headers=auth_headers, data={"raw_text": SAMPLE_FRESHER_RESUME})
                     if res:
@@ -554,13 +562,12 @@ with col_main:
                     step=50000,
                     help="Minimum annual salary in posting currency (e.g. INR for India roles, USD for US/Remote).",
                 )
-            tcol1, tcol2, tcol3 = st.columns([1.2, 1.2, 1.0])
+            tcol1, tcol2 = st.columns(2)
             with tcol1:
                 india_or_remote = st.checkbox("India or Remote", value=True)
             with tcol2:
                 include_senior = st.checkbox("Include senior roles", value=False)
-            with tcol3:
-                refresh_clicked = st.button("Refresh Matches", use_container_width=True)
+            refresh_clicked = st.button("Refresh Matches")
 
         params: dict[str, Any] = {"limit": 10, "india_or_remote": india_or_remote}
         if not include_senior:
@@ -619,11 +626,11 @@ with col_main:
             statuses = ["Saved", "Applied", "Interviewing", "Offer", "Archived"]
             for jid_str, saved_item in list(saved_dict.items()):
                 with st.container(border=True):
-                    c1, c2, c3, c4 = st.columns([2.6, 1.3, 0.9, 0.8])
-                    c1.markdown(
+                    st.markdown(
                         f"**{html.escape(str(saved_item.get('title', '')))}** — {html.escape(str(saved_item.get('company', '')))}  \n"
                         f"`{html.escape(str(saved_item.get('location') or 'Remote'))}`"
                     )
+                    c2, c3, c4 = st.columns([1.6, 1.0, 1.0], gap="small")
                     cur_status = saved_item.get("app_status", "Saved")
                     idx = statuses.index(cur_status) if cur_status in statuses else 0
                     new_status = c2.selectbox("Status", statuses, index=idx, key=f"status_{jid_str}", label_visibility="collapsed")
@@ -636,7 +643,7 @@ with col_main:
                         st.rerun()
 
 with col_chat:
-    ch_head, ch_clear = st.columns([3.2, 1.0])
+    ch_head, ch_clear = st.columns([2.2, 1.0], gap="small")
     ch_head.markdown("#### 💬 Career Copilot")
     if ch_clear.button("Clear", use_container_width=True) and st.session_state["chat_history"]:
         st.session_state["chat_history"] = []

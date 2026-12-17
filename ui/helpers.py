@@ -15,10 +15,10 @@ SOURCE_LABELS: dict[str, str] = {
 }
 
 STARTER_PROMPTS: list[tuple[str, str]] = [
-    ("Summarize resume", "What is my experience level and what skills do I have?"),
-    ("One skill away", "Find remote Python roles I am one skill away from"),
-    ("India fresher roles", "Match my resume against India or remote fresher roles"),
-    ("Remote only", "Remember that I prefer remote only"),
+    ("My Resume", "What is my experience level and what skills do I have?"),
+    ("1-Skill Away", "Find remote Python roles I am one skill away from"),
+    ("India Freshers", "Match my resume against India or remote fresher roles"),
+    ("Prefer Remote", "Remember that I prefer remote only"),
 ]
 
 
