@@ -66,6 +66,17 @@ ALIASES: dict[str, str] = {
     "docker-compose": "docker",
 }
 
+# Ambiguous short/English tokens excluded from naive free-text matching
+AMBIGUOUS_FREE_TEXT_TERMS: frozenset[str] = frozenset({
+    "rest",
+    "go",
+    "next",
+    "cv",
+    "ts",
+    "pg",
+    "node",
+})
+
 
 def normalize_skill(s: str) -> str:
     """Lowercase, strip whitespace, and map known skill aliases to canonical names."""

@@ -84,6 +84,33 @@ def reciprocal_rank_fusion(
     return {jid: min(1.0, val / max_possible) for jid, val in scores.items()}
 
 
+def _word_ilike_clause(column, keyword: str):
+    """Cross-dialect whole-word case-insensitive match for location tokens (avoids e.g. 'Indiana' matching 'india')."""
+    kw = keyword.strip().lower()
+    patterns = [
+        kw,
+        f"{kw},%",
+        f"{kw} %",
+        f"{kw}/%",
+        f"{kw}-%",
+        f"{kw})%",
+        f"%, {kw}",
+        f"%, {kw},%",
+        f"%, {kw} %",
+        f"% {kw}",
+        f"% {kw},%",
+        f"% {kw} %",
+        f"% {kw})%",
+        f"%({kw}%",
+        f"%/{kw}",
+        f"%/{kw},%",
+        f"%/{kw} %",
+        f"%-{kw}",
+        f"%-{kw} %",
+    ]
+    return or_(*(column.ilike(p) for p in patterns))
+
+
 def _build_sql_filters(filters: SearchFilters | None):
     clauses = [Job.is_active.is_(True)]
     if filters is None:
@@ -105,7 +132,7 @@ def _build_sql_filters(filters: SearchFilters | None):
         if norm_levels:
             clauses.append(Job.seniority.in_(norm_levels))
     if filters.india_or_remote:
-        loc_clauses = [Job.location.ilike(f"%{kw}%") for kw in INDIA_OR_REMOTE_KEYWORDS]
+        loc_clauses = [_word_ilike_clause(Job.location, kw) for kw in INDIA_OR_REMOTE_KEYWORDS]
         clauses.append(or_(Job.remote.is_(True), *loc_clauses))
     return clauses
 

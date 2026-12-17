@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -12,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from app.config import get_settings
 from app.limits import llm_budget
 from app.schemas import JobParsed, ResumeParsed
-from app.skills import ALIASES, normalize_skill
+from app.skills import ALIASES, AMBIGUOUS_FREE_TEXT_TERMS, normalize_skill
 
 
 class LLMBudgetExceededError(RuntimeError):
@@ -23,8 +24,8 @@ T = TypeVar("T", bound=BaseModel)
 KNOWN_SKILLS = [
     "python", "sql", "postgresql", "postgres", "pgvector", "fastapi", "django", "flask",
     "docker", "kubernetes", "aws", "gcp", "azure", "terraform", "linux", "git",
-    "typescript", "javascript", "react", "next.js", "node.js", "graphql", "rest",
-    "go", "golang", "rust", "java", "c++", "scala", "spark", "airflow", "kafka",
+    "typescript", "javascript", "react", "next.js", "node.js", "graphql", "rest api",
+    "golang", "rust", "java", "c++", "scala", "spark", "airflow", "kafka",
     "dbt", "snowflake", "bigquery", "pandas", "numpy", "scikit-learn", "pytorch",
     "tensorflow", "langchain", "llm", "rag", "openai", "anthropic", "redis",
     "elasticsearch", "prometheus", "grafana", "ci/cd", "github actions", "mlops",
@@ -38,6 +39,7 @@ class ToolCallRequest:
     id: str
     name: str
     arguments: dict[str, Any]
+    extra_content: dict[str, Any] | None = None
 
 
 @dataclass
@@ -46,19 +48,33 @@ class LLMToolResponse:
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
 
 
+_GO_CONTEXT_RE = re.compile(
+    r"(?:(?:,\s*|/\s*|\(\s*|:\s*|\b(?:in|with|using|stack|languages?|backend)\s*:?\s*)Go(?=[,/\)\.\s]|$)|(?<![A-Za-z0-9-])Go(?=\s*(?:[,/\)]|\((?:Golang|lang)\)|\b(?:engineer|developer|backend|microservices|apis?)\b)))"
+)
+_GO_BAD_PHRASE_RE = re.compile(r"\bGo[-\s]+(?:to|ahead|live|for|beyond|fast|far|through|on)\b", re.I)
+
+
 def extract_skills_from_text(text: str) -> list[str]:
-    """Deterministic skill extractor used as offline/fallback parser."""
+    """Deterministic skill extractor used as offline/fallback parser without ambiguous short-word false hits."""
     lowered = f" {text.lower()} "
     found: list[str] = []
     candidates = list(dict.fromkeys([*KNOWN_SKILLS, *ALIASES.keys()]))
     for skill in candidates:
+        if skill in AMBIGUOUS_FREE_TEXT_TERMS:
+            continue
         escaped = re.escape(skill)
-        pattern = rf"(?<![a-z0-9]){escaped}(?![a-z0-9])"
+        pattern = rf"(?<![a-z0-9-]){escaped}(?![a-z0-9-])"
         if re.search(pattern, lowered):
             normalized = normalize_skill(skill)
             if normalized and normalized not in found:
                 found.append(normalized)
-    return found[:25]
+
+    if "go" not in found:
+        scrubbed = _GO_BAD_PHRASE_RE.sub(" ", text)
+        if _GO_CONTEXT_RE.search(scrubbed):
+            found.append("go")
+
+    return found[:40]
 
 
 def _extract_salary_range(text: str) -> tuple[int | None, int | None]:
@@ -78,24 +94,56 @@ def _extract_salary_range(text: str) -> tuple[int | None, int | None]:
 
 
 def _infer_seniority(title: str, text: str) -> str:
-    combined = f"{title} {text[:400]}".lower()
-    if any(w in combined for w in ("intern", "internship")):
+    t = (title or "").lower()
+    if re.search(r"\b(intern|internship|co-op)\b", t):
         return "intern"
-    if any(w in combined for w in ("staff", "principal")):
-        return "staff"
-    if any(w in combined for w in ("lead", "manager", "head of")):
+    if re.search(r"\b(director|vp|vice president|head of|chief)\b", t):
         return "lead"
-    if any(w in combined for w in ("senior", "sr.", "sr ")):
+    if re.search(r"\b(staff|principal|distinguished|fellow)\b", t):
+        return "staff"
+    if re.search(r"\b(lead|manager|tech lead|team lead)\b", t):
+        return "lead"
+    if re.search(r"\b(senior|sr)\b\.?", t):
         return "senior"
-    if any(w in combined for w in ("junior", "jr.", "jr ", "entry", "fresher", "new grad", "associate")):
+    if re.search(r"\b(junior|jr)\b\.?|\b(entry[- ]?level|fresher|new grad|associate|apprentice|trainee)\b", t):
+        return "junior"
+    if re.search(r"\b(mid[- ]?level|intermediate)\b", t):
+        return "mid"
+
+    body = re.sub(
+        r"\breport(?:s|ing)?\s+to\s+(?:the\s+)?(?:[a-z]+\s+){0,3}?(?:manager|lead|director|vp)\b",
+        " ",
+        (text or "")[:400].lower(),
+    )
+    if re.search(r"\b(intern|internship)\b", body):
+        return "intern"
+    if re.search(r"\b(staff|principal)\b", body):
+        return "staff"
+    if re.search(r"\b(senior|sr)\b\.?", body):
+        return "senior"
+    if re.search(r"\b(junior|jr)\b\.?|\b(entry[- ]?level|fresher|new grad)\b", body):
         return "junior"
     return "mid"
+
+
+_NEGATIVE_REMOTE_RE = re.compile(
+    r"\b(?:not remote|no remote|non[- ]remote|on[- ]?site only|in[- ]?office only|in[- ]?person only)\b",
+    re.I,
+)
+_POSITIVE_REMOTE_RE = re.compile(
+    r"\b(?:remote|work from home|wfh|remote[- ]first|fully remote)\b",
+    re.I,
+)
 
 
 def heuristic_parse_job(title: str, description: str, location: str = "Unspecified", remote: bool = False) -> JobParsed:
     """Parse a job description into JobParsed without an LLM call."""
     salary_min, salary_max = _extract_salary_range(description)
-    is_remote = remote or bool(re.search(r"\b(remote|work from home|wfh|distributed)\b", f"{location} {description[:600]}", re.I))
+    loc_and_intro = f"{location} {description[:600]}"
+    if _NEGATIVE_REMOTE_RE.search(loc_and_intro):
+        is_remote = False
+    else:
+        is_remote = bool(remote) or bool(_POSITIVE_REMOTE_RE.search(loc_and_intro))
     return JobParsed(
         title=title.strip() or "Software Engineer",
         skills=extract_skills_from_text(f"{title}\n{description}"),
@@ -111,7 +159,7 @@ def heuristic_parse_resume(raw_text: str) -> ResumeParsed:
     """Parse a resume into ResumeParsed without an LLM call."""
     skills = extract_skills_from_text(raw_text)
     years_match = re.search(r"(\d+(?:\.\d+)?)\+?\s*(?:years?|yrs?)\s+(?:of\s+)?experience", raw_text, re.I)
-    years = float(years_match.group(1)) if years_match else (0.5 if "intern" in raw_text.lower() else 1.0)
+    years = float(years_match.group(1)) if years_match else (0.5 if re.search(r"\bintern(ship)?\b", raw_text, re.I) else 1.0)
 
     roles: list[str] = []
     role_candidates = [
@@ -123,21 +171,40 @@ def heuristic_parse_resume(raw_text: str) -> ResumeParsed:
     for role in role_candidates:
         if role.lower() in lowered:
             roles.append(role)
+
     if not roles:
-        if any(s in skills for s in ("pytorch", "tensorflow", "scikit-learn", "machine learning")):
-            roles.append("ML Engineer")
-        elif any(s in skills for s in ("react", "typescript", "javascript", "css")):
-            roles.append("Frontend Engineer")
-        elif any(s in skills for s in ("kubernetes", "terraform", "docker", "aws")):
-            roles.append("DevOps Engineer")
-        else:
-            roles.append("Backend Engineer")
+        intent_patterns = [
+            (r"\bfull[- ]?stack\b", "Full Stack Engineer"),
+            (r"\bback[- ]?end\b", "Backend Engineer"),
+            (r"\bfront[- ]?end\b", "Frontend Engineer"),
+            (r"\bdata engineer(?:ing)?\b", "Data Engineer"),
+            (r"\b(ml|machine learning)\b", "ML Engineer"),
+            (r"\b(devops|sre|site reliability)\b", "DevOps Engineer"),
+            (r"\bsoftware (?:engineer|developer)\b", "Software Engineer"),
+        ]
+        for pat, label in intent_patterns:
+            if re.search(pat, lowered) and label not in roles:
+                roles.append(label)
+
+    if not roles:
+        ml_score = sum(1 for s in skills if s in {"pytorch", "tensorflow", "scikit-learn", "machine learning", "deep learning", "nlp", "rag", "llm"})
+        be_score = sum(1 for s in skills if s in {"python", "fastapi", "django", "flask", "postgresql", "sql", "go", "java", "redis", "rest"})
+        fe_score = sum(1 for s in skills if s in {"react", "next.js", "typescript", "javascript", "html", "css"})
+        ops_score = sum(1 for s in skills if s in {"kubernetes", "terraform", "docker", "aws", "gcp", "azure", "prometheus"})
+        best = max(
+            [("Backend Engineer", be_score), ("ML Engineer", ml_score), ("Frontend Engineer", fe_score), ("DevOps Engineer", ops_score)],
+            key=lambda pair: pair[1],
+        )
+        roles.append(best[0])
 
     preferred_locations: list[str] = []
-    if "remote" in lowered:
+    if re.search(r"\bremote\b", lowered):
         preferred_locations.append("Remote")
-    for city in ["San Francisco", "New York", "Seattle", "Austin", "Bengaluru", "Bangalore", "London", "Toronto"]:
-        if city.lower() in lowered:
+    for city in [
+        "Bengaluru", "Bangalore", "Hyderabad", "Pune", "Mumbai", "Delhi", "Gurugram", "Noida", "Chennai", "India",
+        "San Francisco", "New York", "Seattle", "Austin", "London", "Toronto",
+    ]:
+        if re.search(rf"\b{re.escape(city.lower())}\b", lowered):
             preferred_locations.append(city)
     if not preferred_locations:
         preferred_locations.append("Remote")
@@ -387,7 +454,7 @@ def call_llm_with_tools(
                     content="",
                     tool_calls=[
                         ToolCallRequest(
-                            id="call_fallback_1",
+                            id=f"call_fallback_{uuid.uuid4().hex[:8]}",
                             name=str(tc_obj.get("name", "")),
                             arguments=dict(tc_obj.get("arguments") or {}),
                         )
@@ -402,5 +469,17 @@ def call_llm_with_tools(
     for tc in msg.tool_calls or []:
         raw_args = tc.function.arguments
         args = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
-        parsed_calls.append(ToolCallRequest(id=tc.id, name=tc.function.name, arguments=args))
+        extra_content = getattr(tc, "extra_content", None)
+        if extra_content is None:
+            model_extra = getattr(tc, "model_extra", None)
+            if isinstance(model_extra, dict):
+                extra_content = model_extra.get("extra_content")
+        parsed_calls.append(
+            ToolCallRequest(
+                id=tc.id,
+                name=tc.function.name,
+                arguments=args,
+                extra_content=extra_content,
+            )
+        )
     return LLMToolResponse(content=msg.content or "", tool_calls=parsed_calls)

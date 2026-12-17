@@ -151,6 +151,64 @@ def test_api_resume_match_one_skill_away_and_feedback(tmp_path: Path):
         assert after_by_id[cf_job["job_id"]]["feedback_boost"] > after_by_id[stripe_job["job_id"]]["feedback_boost"]
 
 
+def test_india_filter_excludes_indiana_substring(tmp_path: Path):
+    _setup_test_env(tmp_path)
+
+    from app.db import get_session_factory, init_db
+    from ingestion.run import run_ingestion
+    from ingestion.sources import FetchResult, JobSource, RawJob
+    from matching.search import SearchFilters, hybrid_search
+
+    init_db()
+
+    class _Stub(JobSource):
+        source_name = "stub"
+
+        def fetch(self):
+            return FetchResult(
+                jobs=[
+                    RawJob(
+                        source="stub",
+                        external_id="in-ok",
+                        title="Python Backend Engineer",
+                        company="Paytm",
+                        location="Bengaluru, India",
+                        remote=False,
+                        description="Python FastAPI SQL",
+                        url="https://example.com/in-ok",
+                    ),
+                    RawJob(
+                        source="stub",
+                        external_id="us-indiana",
+                        title="Python Backend Engineer",
+                        company="HoosierTech",
+                        location="Indiana, United States",
+                        remote=False,
+                        description="Python FastAPI SQL",
+                        url="https://example.com/us-indiana",
+                    ),
+                    RawJob(
+                        source="stub",
+                        external_id="us-indy",
+                        title="Python Backend Engineer",
+                        company="IndySoft",
+                        location="Indianapolis, IN",
+                        remote=False,
+                        description="Python FastAPI SQL",
+                        url="https://example.com/us-indy",
+                    ),
+                ],
+                ok=True,
+            )
+
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        run_ingestion(db, sources=[_Stub()], use_llm=False)
+        res = hybrid_search(db, query="Python FastAPI SQL", filters=SearchFilters(india_or_remote=True, remote=False))
+        companies = {r.job.company for r in res}
+        assert companies == {"Paytm"}
+
+
 def test_postgres_embedding_cosine_distance_compilation():
     from sqlalchemy import select
     from sqlalchemy.dialects import postgresql
