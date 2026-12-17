@@ -200,3 +200,5 @@ class StatsResponse(BaseModel):
     resumes: int
     chats: int
     active_jobs: int
+    india_jobs: int = 0
+    fresher_jobs: int = 0

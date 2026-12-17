@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -40,11 +41,29 @@ def _build_searchable_text(title: str, company: str, skills: list[str], location
     return f"{title} {company} {' '.join(skills)} {location} {description[:3000]}"
 
 
+_INDIA_PRIORITY_RE = re.compile(
+    r"\b(?:india|bengaluru|bangalore|pune|hyderabad|mumbai|delhi|gurugram|noida|chennai)\b",
+    re.I,
+)
+_FRESHER_PRIORITY_RE = re.compile(
+    r"\b(?:intern|internship|fresher|junior|jr\.?|entry[- ]?level|new grad|graduate)\b",
+    re.I,
+)
+
+
 def _interleave_by_source(items: list[tuple[RawJob, str, Job | None]]) -> list[tuple[RawJob, str, Job | None]]:
-    """Round-robin interleave items by source so every company board is sampled fairly."""
+    """Round-robin interleave items by source, prioritizing India & fresher roles inside each bucket."""
     buckets: dict[str, list[tuple[RawJob, str, Job | None]]] = {}
     for entry in items:
         buckets.setdefault(entry[0].source, []).append(entry)
+    for key, bucket in buckets.items():
+        bucket.sort(
+            key=lambda e: (
+                0 if _INDIA_PRIORITY_RE.search(e[0].location or "") else 1,
+                0 if _FRESHER_PRIORITY_RE.search(e[0].title or "") else 1,
+                0 if e[0].remote else 1,
+            )
+        )
     ordered: list[tuple[RawJob, str, Job | None]] = []
     idx = 0
     while True:

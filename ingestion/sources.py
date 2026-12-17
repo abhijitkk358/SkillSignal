@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 GREENHOUSE_COMPANIES: list[str] = [
     "groww",
     "slice",
+    "druva",
+    "commerceiq",
     "rubrik",
     "stripe",
     "discord",
@@ -48,6 +50,9 @@ LEVER_COMPANIES: list[str] = [
 
 ASHBY_COMPANIES: list[str] = [
     "sarvam",
+    "atlan",
+    "drata",
+    "modal",
     "linear",
     "supabase",
     "cohere",

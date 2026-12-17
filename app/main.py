@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pypdf import PdfReader
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from agent.agent import run_agent_chat
@@ -40,7 +40,7 @@ from app.schemas import (
 )
 from ingestion.run import run_ingestion
 from matching.rank import match_user_resume, top_skills_to_learn
-from matching.search import SearchFilters
+from matching.search import INDIA_OR_REMOTE_KEYWORDS, SearchFilters, _word_ilike_clause
 
 
 logger = logging.getLogger("skillsignal")
@@ -166,11 +166,29 @@ def get_stats(
     users_count = db.query(func.count(User.id)).scalar() or 0
     resumes_count = db.query(func.count(Resume.id)).scalar() or 0
     active_jobs_count = db.query(func.count(Job.id)).filter(Job.is_active.is_(True)).scalar() or 0
+    india_keywords = [kw for kw in INDIA_OR_REMOTE_KEYWORDS if kw != "remote"]
+    india_jobs_count = (
+        db.query(func.count(Job.id))
+        .filter(
+            Job.is_active.is_(True),
+            or_(*(_word_ilike_clause(Job.location, kw) for kw in india_keywords)),
+        )
+        .scalar()
+        or 0
+    )
+    fresher_jobs_count = (
+        db.query(func.count(Job.id))
+        .filter(Job.is_active.is_(True), Job.seniority.in_(["intern", "junior"]))
+        .scalar()
+        or 0
+    )
     return StatsResponse(
         users=int(users_count),
         resumes=int(resumes_count),
         chats=chat_counter.current_count(),
         active_jobs=int(active_jobs_count),
+        india_jobs=int(india_jobs_count),
+        fresher_jobs=int(fresher_jobs_count),
     )
 
 

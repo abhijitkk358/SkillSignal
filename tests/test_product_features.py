@@ -265,6 +265,8 @@ def test_stats_endpoint_admin_protected(tmp_path: Path, monkeypatch):
             "resumes": 1,
             "chats": 2,
             "active_jobs": 1,
+            "india_jobs": 1,
+            "fresher_jobs": 0,
         }
 
 
