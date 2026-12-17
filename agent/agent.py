@@ -48,9 +48,10 @@ def _build_system_prompt(user_id: int, memory: dict[str, Any]) -> str:
         "3. When the user asks about their own resume, skills, experience level, or background, call get_my_resume() "
         "and answer directly from it.\n"
         "4. For simple greetings or general help, reply directly without unnecessary job searches.\n"
-        "5. GROUNDEDNESS RULE: Every job you mention in your final answer MUST come directly from a tool result "
+        "5. match_resume() already returns matched_skills, missing_skills, and one_skill_away_jobs, so avoid calling skill_gap repeatedly; aim to finish within 2-3 tool calls.\n"
+        "6. GROUNDEDNESS RULE: Every job you mention in your final answer MUST come directly from a tool result "
         "in this conversation, and MUST include its exact markdown link [Title at Company](url).\n"
-        "6. Never invent job titles, companies, salaries, or URLs."
+        "7. Never invent job titles, companies, salaries, or URLs."
     )
 
 
@@ -366,7 +367,7 @@ def run_agent_chat(
     user_id: int,
     message: str,
     history: list[ChatMessage] | None = None,
-    max_steps: int = 5,
+    max_steps: int = 8,
 ) -> ChatResponse:
     """Run the SkillSignal agent tool-calling loop (up to 5 steps) with user_memory."""
     settings = get_settings()

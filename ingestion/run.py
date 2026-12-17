@@ -33,7 +33,7 @@ class IngestionStats:
 
 
 def compute_content_hash(raw: RawJob) -> str:
-    payload = f"{raw.title}|{raw.company}|{raw.location}|{raw.remote}|{raw.description}"
+    payload = f"v2|{raw.title}|{raw.company}|{raw.location}|{raw.remote}|{raw.description}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
