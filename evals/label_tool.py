@@ -5,9 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+
+_ROOT_DIR = str(Path(__file__).resolve().parent.parent)
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
 DEFAULT_POOL_PATH = Path(__file__).resolve().parent / "pool.json"
 DEFAULT_JUDGMENTS_PATH = Path(__file__).resolve().parent / "judgments.json"

@@ -1,31 +1,142 @@
 [
   {
-    "id": "q1_backend_python_fresher",
+    "id": "q01_backend_python_remote",
     "text": "Backend Python developer fresher skilled in Python, FastAPI, PostgreSQL, SQL, Docker, and Git looking for remote entry-level API roles",
-    "filters": {
-      "remote": true
-    }
+    "filters": {"remote": true}
   },
   {
-    "id": "q2_data_intern",
+    "id": "q02_data_intern",
     "text": "Data engineering intern experienced with Python, SQL, Pandas, dbt, BigQuery, and Airflow ETL pipelines",
     "filters": {}
   },
   {
-    "id": "q3_ml_rag_intern",
+    "id": "q03_ml_rag_intern",
     "text": "Machine learning intern working with PyTorch, scikit-learn, LLM evaluation, retrieval-augmented generation (RAG), and FastAPI",
     "filters": {}
   },
   {
-    "id": "q4_frontend_ts_react",
+    "id": "q04_frontend_ts_react",
     "text": "Frontend engineer building web applications with TypeScript, React, Next.js, GraphQL, HTML, and CSS",
-    "filters": {
-      "remote": true
-    }
+    "filters": {"remote": true}
   },
   {
-    "id": "q5_devops_k8s",
+    "id": "q05_devops_k8s",
     "text": "DevOps and infrastructure engineer managing Docker, Kubernetes, Terraform, AWS, Linux, and Prometheus monitoring",
     "filters": {}
+  },
+  {
+    "id": "q06_india_bengaluru_python_fresher",
+    "text": "Bengaluru Computer Science graduate seeking backend developer intern or junior roles in Python, FastAPI, PostgreSQL, SQL, Docker, and Git",
+    "filters": {"india_or_remote": true, "seniorities": ["intern", "junior", "mid"]}
+  },
+  {
+    "id": "q07_india_hyderabad_data_intern",
+    "text": "Hyderabad data science and analytics intern skilled in Python, SQL, Pandas, NumPy, and scikit-learn",
+    "filters": {"india_or_remote": true, "seniorities": ["intern", "junior"]}
+  },
+  {
+    "id": "q08_india_pune_java_backend",
+    "text": "Junior Java backend software engineer in Pune working with Java, PostgreSQL, Kafka, Redis, microservices, and Docker",
+    "filters": {"india_or_remote": true, "seniorities": ["intern", "junior", "mid"]}
+  },
+  {
+    "id": "q09_india_gurugram_fullstack",
+    "text": "Full-stack developer fresher from Gurugram with React, Node.js, TypeScript, PostgreSQL, REST APIs, and AWS",
+    "filters": {"india_or_remote": true, "seniorities": ["intern", "junior", "mid"]}
+  },
+  {
+    "id": "q10_india_mumbai_sde_fresher",
+    "text": "Fresher software engineer in Mumbai building fintech backend APIs with Python, Django, PostgreSQL, Redis, and Git",
+    "filters": {"india_or_remote": true, "seniorities": ["intern", "junior"]}
+  },
+  {
+    "id": "q11_india_chennai_cloud_devops",
+    "text": "Junior cloud and SRE engineer in Chennai skilled in AWS, Terraform, Kubernetes, Docker, Linux, and CI/CD GitHub Actions",
+    "filters": {"india_or_remote": true, "seniorities": ["intern", "junior", "mid"]}
+  },
+  {
+    "id": "q12_india_noida_frontend",
+    "text": "Frontend React developer in Noida experienced with TypeScript, JavaScript, React, Next.js, HTML, and CSS",
+    "filters": {"india_or_remote": true, "seniorities": ["intern", "junior", "mid"]}
+  },
+  {
+    "id": "q13_india_remote_ml_llm",
+    "text": "AI and LLM engineer in India building RAG applications with Python, FastAPI, pgvector, PyTorch, and LangChain",
+    "filters": {"india_or_remote": true, "seniorities": ["intern", "junior", "mid"]}
+  },
+  {
+    "id": "q14_india_go_microservices",
+    "text": "Backend systems developer in India experienced with Golang, gRPC, Kafka, PostgreSQL, Kubernetes, and Prometheus",
+    "filters": {"india_or_remote": true}
+  },
+  {
+    "id": "q15_india_spark_data_eng",
+    "text": "Data engineer in Bengaluru working with PySpark, Airflow, Snowflake, SQL, Python, and dbt",
+    "filters": {"india_or_remote": true}
+  },
+  {
+    "id": "q16_remote_rust_systems",
+    "text": "Remote systems software engineer experienced with Rust, C++, Linux, and distributed systems performance",
+    "filters": {"remote": true}
+  },
+  {
+    "id": "q17_remote_fullstack_python_react",
+    "text": "Remote full-stack engineer skilled in Python, FastAPI, React, TypeScript, PostgreSQL, and Docker",
+    "filters": {"remote": true, "seniorities": ["junior", "mid"]}
+  },
+  {
+    "id": "q18_remote_django_celery",
+    "text": "Backend Python engineer building asynchronous task queues with Django, Celery, Redis, PostgreSQL, and AWS",
+    "filters": {"remote": true}
+  },
+  {
+    "id": "q19_staff_platform_k8s",
+    "text": "Staff platform engineer architecting multi-region Kubernetes clusters with Go, Terraform, Prometheus, and Grafana",
+    "filters": {"seniority": "staff"}
+  },
+  {
+    "id": "q20_nlp_computer_vision",
+    "text": "Applied AI engineer specializing in NLP, Computer Vision, PyTorch, TensorFlow, and MLOps model serving",
+    "filters": {}
+  },
+  {
+    "id": "q21_graphql_nextjs_product",
+    "text": "Product engineer creating modern web dashboards with Next.js, GraphQL, TypeScript, React, and Tailwind CSS",
+    "filters": {"remote": true}
+  },
+  {
+    "id": "q22_gcp_bigquery_analytics",
+    "text": "Analytics engineer using BigQuery, dbt, SQL, Python, and Airflow on Google Cloud Platform",
+    "filters": {}
+  },
+  {
+    "id": "q23_elasticsearch_observability",
+    "text": "Backend search and observability engineer experienced with Elasticsearch, Kafka, Go, Linux, and Grafana",
+    "filters": {}
+  },
+  {
+    "id": "q24_india_intern_general_swe",
+    "text": "Software engineering intern in Bengaluru or remote India proficient in Python, SQL, Data Engineering, and Git",
+    "filters": {"india_or_remote": true, "seniorities": ["intern"]}
+  },
+  {
+    "id": "q25_neg_sales_gtm",
+    "text": "Enterprise Account Executive leading B2B SaaS go-to-market sales strategy, pipeline quota, and executive negotiations",
+    "filters": {"india_or_remote": true}
+  },
+  {
+    "id": "q26_neg_editorial_writer",
+    "text": "Freelance copywriter and editorial content manager creating blog articles and marketing newsletters; enjoy the rest of your week",
+    "filters": {"remote": true}
+  },
+  {
+    "id": "q27_neg_ts_sci_ops",
+    "text": "TS/SCI cleared logistics coordinator and facilities operations specialist managing physical inventory and PG accommodation",
+    "filters": {}
+  },
+  {
+    "id": "q28_neg_indiana_location",
+    "text": "Software engineer in Indiana, United States — must test that India filter does not falsely match Indiana",
+    "filters": {"india_or_remote": true, "remote": false}
   }
 ]

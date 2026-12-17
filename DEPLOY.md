@@ -22,13 +22,13 @@ Follow these steps to deploy SkillSignal end-to-end on free tiers. Never commit 
     - `ADMIN_API_KEY` = a strong random secret (for `/ingest` and `/stats`)
     - `LLM_PROVIDER` = `openai`, `openai_compatible`, or `anthropic`
     - `LLM_BASE_URL` = e.g. `https://api.groq.com/openai/v1` or `https://generativelanguage.googleapis.com/v1beta/openai/` (when using `openai_compatible`)
-    - `LLM_MODEL` = model name for your provider
+    - `LLM_MODEL` = model name for your provider (e.g. `gemini-3.5-flash-lite` or `llama-3.3-70b-versatile`)
     - `LLM_API_KEY` = your provider API key
     - `EMBEDDING_PROVIDER` = `openai` or `openai_compatible`
     - `EMBEDDING_BASE_URL` = embeddings base URL (if using `openai_compatible`)
     - `EMBEDDING_API_KEY` = embeddings API key (if different from `LLM_API_KEY`)
-    - `EMBEDDING_MODEL` = e.g. `text-embedding-3-small` or `text-embedding-004`
-    - `EMBEDDING_DIM` = `1536` (must match the vector length returned by `EMBEDDING_MODEL` before first startup!)
+    - `EMBEDDING_MODEL` = e.g. `text-embedding-3-small` or `gemini-embedding-001`
+    - `EMBEDDING_DIM` = `1536` (must match the vector length returned by `EMBEDDING_MODEL` before first startup; max `2000` for pgvector HNSW)
     - `CORS_ORIGINS` = your Streamlit Cloud app URL (e.g. `https://your-app.streamlit.app`)
     - `MAX_LLM_CALLS_PER_DAY` = `200`
 

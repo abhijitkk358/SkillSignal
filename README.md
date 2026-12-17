@@ -1,12 +1,9 @@
 # SkillSignal
 
-SkillSignal is a production-ready AI job-matching and career assistant built with FastAPI, PostgreSQL (`pgvector`), and Streamlit. It ingests live software engineering postings from public Greenhouse, Lever, and Remotive boards, parses job and resume skills with Pydantic-validated LLM extraction, retrieves candidates using hybrid full-text + vector search (Reciprocal Rank Fusion) with personalised thumbs-up/down re-ranking, and exposes a 4-tool conversational agent guarded by rate limits, daily LLM budgets, and a runtime groundedness filter.
+SkillSignal is a production-ready AI job-matching and career assistant built with FastAPI, PostgreSQL (`pgvector`), and Streamlit. It ingests live postings from public Greenhouse, Lever, Ashby, SmartRecruiters, Remotive, and optional Adzuna India APIs, parses job and resume skills with Pydantic-validated LLM extraction, retrieves candidates using hybrid full-text + vector search (Reciprocal Rank Fusion) with personalised thumbs-up/down re-ranking, and exposes a 5-tool conversational agent (`search_jobs`, `match_resume`, `skill_gap`, `get_my_resume`, `save_preference`) guarded by bearer tokens, rate limits, daily LLM budgets, and a runtime groundedness filter.
 
-- **Live Demo:** `<TODO: add Streamlit Community Cloud URL>`
-- **API Health:** `<TODO: add Render API URL>/health`
-
-![SkillSignal Demo Screenshot](docs/screenshot-placeholder.png)
-![SkillSignal Chat & One-Skill-Away GIF](docs/demo-placeholder.gif)
+- **Live Demo (Streamlit Cloud):** https://skillsignal-k9u3tntgsfyygtxnaeriu2.streamlit.app/
+- **API Docs & Health (Render):** https://skillsignal-api.onrender.com/docs · https://skillsignal-api.onrender.com/health
 
 ---
 
@@ -14,11 +11,11 @@ SkillSignal is a production-ready AI job-matching and career assistant built wit
 
 ```mermaid
 flowchart LR
-    Sources["Job Sources\n(Greenhouse, Lever, Remotive)"] --> Ingest["Ingestion Worker\n(hash, dedupe, parse, embed, upsert)"]
+    Sources["Job Sources\n(Greenhouse, Lever, Ashby, SmartRecruiters, Remotive, Adzuna)"] --> Ingest["Ingestion Worker\n(India/fresher priority, hash, parse, embed, upsert)"]
     Ingest --> DB[("Postgres 16 + pgvector\n(HNSW + GIN indexes)")]
     UI["Streamlit UI\n(Guest Auth, Sample Resume, India/Fresher Filters, Chat)"] <--> API["FastAPI Backend\n(CORS, Bearer Auth, Admin Key, Rate Limiter, Daily Budget)"]
     API <--> DB
-    API <--> Agent["4-Tool Agent Loop\n(search_jobs, match_resume, skill_gap, save_preference)"]
+    API <--> Agent["5-Tool Agent Loop\n(search_jobs, match_resume, skill_gap, get_my_resume, save_preference)"]
     Agent --> Guardrail["Runtime Groundedness Guardrail\n(strip ungrounded URLs, flag violations)"]
     Guardrail --> API
     Agent --> Match["Matching Engine\n(OR-FTS + pgvector + RRF + Overlap + Feedback)"]
@@ -44,7 +41,7 @@ TODO: run evals
 
 ## Limitations
 
-- **US-heavy job sources:** Public Greenhouse and Lever boards skew toward US/global companies; India/fresher filters (`India or Remote`, `intern/junior/mid` defaults, plus Paytm/Meesho/Cred boards) improve relevance, but coverage of Indian startups remains smaller than US boards.
+- **US-heavy job sources:** Public Greenhouse and Lever boards skew toward US/global companies; India/fresher filters (`India or Remote`, `intern/junior/mid` defaults, India-first ingestion sorting, plus Groww/Slice/Druva/Sarvam/Atlan/Swiggy/Freshworks/Paytm/Meesho/Cred boards and optional Adzuna India API) improve coverage, but broader Indian job portals remain gated behind CAPTCHAs.
 - **Free-tier cold starts:** Render free web services spin down after inactivity; the Streamlit client retries transient connection/503 errors with a wakeup spinner, taking up to ~60 seconds on the first request.
 - **Dictionary-based skill normalization:** `app/skills.py` normalizes ~50+ common aliases (`postgres` -> `postgresql`, `k8s` -> `kubernetes`, `sklearn` -> `scikit-learn`) rather than full ontology inference, so rare acronyms outside the dictionary rely on vector similarity.
 - **In-memory limits & counters:** Sliding-window rate limits, daily LLM/violation counters, and chat counts live in-memory per API process and reset on container restart.

@@ -9,16 +9,37 @@ jobs:
   ingest:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger POST /ingest on live API
+      - name: Wake API and trigger POST /ingest
         env:
           API_URL: ${{ secrets.API_URL }}
           ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
         run: |
           if [ -z "$API_URL" ] || [ -z "$ADMIN_API_KEY" ]; then
-            echo "API_URL and ADMIN_API_KEY secrets must be configured."
+            echo "API_URL and ADMIN_API_KEY secrets must be configured in GitHub repository Settings -> Secrets -> Actions."
             exit 1
           fi
-          curl -sS -f --max-time 300 -X POST "${API_URL%/}/ingest" \
+          BASE_URL="${API_URL%/}"
+          echo "Warming up API at ${BASE_URL}/health ..."
+          for i in $(seq 1 12); do
+            if curl -fsS --max-time 15 "${BASE_URL}/health" > /dev/null; then
+              echo "API is awake (attempt $i)."
+              break
+            fi
+            if [ "$i" -eq 12 ]; then
+              echo "API did not become healthy in time."
+              exit 1
+            fi
+            sleep 10
+          done
+
+          echo "Running POST /ingest ..."
+          INGEST_OUT="$(curl -sS -f --max-time 300 -X POST "${BASE_URL}/ingest" \
             -H "Content-Type: application/json" \
             -H "X-Admin-Key: ${ADMIN_API_KEY}" \
-            -d '{"use_llm": false, "max_llm_parse": 0}'
+            -d '{"use_llm": false, "max_llm_parse": 0}')"
+          echo "Ingest response: $INGEST_OUT"
+
+          STATS_OUT="$(curl -sS -f --max-time 30 "${BASE_URL}/stats" \
+            -H "X-Admin-Key: ${ADMIN_API_KEY}")"
+          echo "Stats after ingest: $STATS_OUT"
+          python3 -c 'import json,sys; s=json.loads(sys.argv[1]); assert s.get("active_jobs", 0) > 0, "Expected active_jobs > 0"' "$STATS_OUT"

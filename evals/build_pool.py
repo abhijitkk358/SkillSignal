@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
+
+_ROOT_DIR = str(Path(__file__).resolve().parent.parent)
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
 from sqlalchemy.orm import Session
 
@@ -23,11 +28,20 @@ DEFAULT_POOL_PATH = Path(__file__).resolve().parent / "pool.json"
 def _parse_filters(raw: dict[str, Any] | None) -> SearchFilters | None:
     if not raw:
         return None
+    raw_sens = raw.get("seniorities")
+    if isinstance(raw_sens, str):
+        seniorities = [s.strip().lower() for s in raw_sens.split(",") if s.strip()] or None
+    elif isinstance(raw_sens, list):
+        seniorities = [str(s).strip().lower() for s in raw_sens if str(s).strip()] or None
+    else:
+        seniorities = None
     return SearchFilters(
         remote=raw.get("remote"),
         location=raw.get("location"),
         salary_min=raw.get("salary_min"),
         seniority=raw.get("seniority"),
+        seniorities=seniorities,
+        india_or_remote=bool(raw.get("india_or_remote", False)),
     )
 
 

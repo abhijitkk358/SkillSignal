@@ -14,6 +14,7 @@ from app.models import Base, Job
 from evals.build_pool import build_pool
 from evals.label_tool import run_labeling
 from evals.run_evals import (
+    _parse_filters,
     bootstrap_ci,
     evaluate_from_judgments,
     hit_rate_at_k,
@@ -192,4 +193,9 @@ def test_pool_label_resume_and_evaluate_pipeline(tmp_path: Path):
     assert "`rrf`" in md_text
     assert "`rrf_personalised`" in md_text
     assert "Recall@10 (95% CI)" in md_text
+
+    parsed_filters = _parse_filters({"india_or_remote": True, "seniorities": ["intern", "junior"]})
+    assert parsed_filters is not None
+    assert parsed_filters.india_or_remote is True
+    assert parsed_filters.seniorities == ["intern", "junior"]
     db.close()
