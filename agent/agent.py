@@ -45,9 +45,12 @@ def _build_system_prompt(user_id: int, memory: dict[str, Any]) -> str:
         "2. When the user states a persistent preference (e.g. 'remote only' -> remote_only=true, "
         "'salary >= 120k' -> salary_min=120000, 'prefer NYC' -> preferred_location='NYC'), "
         "call save_preference(key, value) immediately.\n"
-        "3. GROUNDEDNESS RULE: Every job you mention in your final answer MUST come directly from a tool result "
+        "3. When the user asks about their own resume, skills, experience level, or background, call get_my_resume() "
+        "and answer directly from it.\n"
+        "4. For simple greetings or general help, reply directly without unnecessary job searches.\n"
+        "5. GROUNDEDNESS RULE: Every job you mention in your final answer MUST come directly from a tool result "
         "in this conversation, and MUST include its exact markdown link [Title at Company](url).\n"
-        "4. Never invent job titles, companies, salaries, or URLs."
+        "6. Never invent job titles, companies, salaries, or URLs."
     )
 
 
@@ -184,25 +187,66 @@ def _deterministic_agent_turn(
     prefs = dict(memory)
 
     if any(phrase in lower for phrase in ("remote only", "only remote", "prefer remote")):
-        res = execute_tool(db, "save_preference", {"user_id": user_id, "key": "remote_only", "value": True}, user_id)
+        res = execute_tool(db, "save_preference", {"key": "remote_only", "value": True}, user_id)
         prefs = res["preferences"]
-        traces.append(ToolCallTrace(tool="save_preference", arguments={"user_id": user_id, "key": "remote_only", "value": True}, result_summary=res["summary"]))
+        traces.append(ToolCallTrace(tool="save_preference", arguments={"key": "remote_only", "value": True}, result_summary=res["summary"]))
 
     sal_match = re.search(r"(?:min(?:imum)?\s*salary|at least|>=?)\s*\$?\s*(\d{2,3})\s*k", lower)
     if sal_match:
         sal_val = int(sal_match.group(1)) * 1000
-        res = execute_tool(db, "save_preference", {"user_id": user_id, "key": "salary_min", "value": sal_val}, user_id)
+        res = execute_tool(db, "save_preference", {"key": "salary_min", "value": sal_val}, user_id)
         prefs = res["preferences"]
-        traces.append(ToolCallTrace(tool="save_preference", arguments={"user_id": user_id, "key": "salary_min", "value": sal_val}, result_summary=res["summary"]))
+        traces.append(ToolCallTrace(tool="save_preference", arguments={"key": "salary_min", "value": sal_val}, result_summary=res["summary"]))
 
     remote_filter: bool | None = True if (prefs.get("remote_only") or "remote" in lower) else None
     salary_filter: int | None = int(prefs["salary_min"]) if "salary_min" in prefs else None
+    india_or_remote_filter = any(w in lower for w in ("india", "bengaluru", "bangalore", "pune", "hyderabad", "mumbai", "delhi", "noida", "gurugram", "chennai"))
+    fresher_filter = "intern,junior,mid" if any(w in lower for w in ("fresher", "intern", "junior", "entry level", "entry-level", "new grad")) else None
+
+    stripped_lower = lower.strip(" ?!.")
+    if stripped_lower in {"hi", "hello", "hey", "help", "what can you do"}:
+        return _build_chat_response(
+            user_id,
+            "Hi! I can summarize your uploaded resume, match you against live jobs, find roles where you are one skill away, check skill gaps (`skill gap job #id`), and remember preferences like `remote only`.",
+            traces,
+            [],
+            prefs,
+            limited_mode,
+        )
+
+    wants_resume_info = any(
+        phrase in lower
+        for phrase in (
+            "experience level",
+            "what skills do i have",
+            "my skills",
+            "summarize my resume",
+            "summary of my resume",
+            "about my resume",
+            "what is in my resume",
+            "read my resume",
+            "my background",
+        )
+    ) and not any(k in lower for k in ("job", "jobs", "role", "roles", "match", "one skill away", "1 skill away"))
+    if wants_resume_info:
+        r_res = execute_tool(db, "get_my_resume", {}, user_id)
+        traces.append(ToolCallTrace(tool="get_my_resume", arguments={}, result_summary="loaded" if "parsed" in r_res else "missing"))
+        if "error" in r_res:
+            return _build_chat_response(user_id, r_res["error"], traces, [], prefs, limited_mode)
+        p = r_res["parsed"]
+        ans = (
+            f"From your resume: **Roles:** {', '.join(p.get('roles') or []) or 'unspecified'} | "
+            f"**Experience:** {p.get('years_experience', 0)} yrs | "
+            f"**Skills:** {', '.join(p.get('skills') or []) or 'none detected'} | "
+            f"**Preferred locations:** {', '.join(p.get('preferred_locations') or []) or 'unspecified'}."
+        )
+        return _build_chat_response(user_id, ans, traces, [], prefs, limited_mode)
 
     job_id_match = re.search(r"job\s*#?\s*(\d+)", lower)
     if "skill gap" in lower and job_id_match:
         jid = int(job_id_match.group(1))
-        gap_res = execute_tool(db, "skill_gap", {"user_id": user_id, "job_id": jid}, user_id)
-        traces.append(ToolCallTrace(tool="skill_gap", arguments={"user_id": user_id, "job_id": jid}, result_summary=f"missing={gap_res.get('missing_skills', [])}"))
+        gap_res = execute_tool(db, "skill_gap", {"job_id": jid}, user_id)
+        traces.append(ToolCallTrace(tool="skill_gap", arguments={"job_id": jid}, result_summary=f"missing={gap_res.get('missing_skills', [])}"))
         for item in _extract_jobs_from_tool_result(gap_res):
             referenced_by_id[int(item["job_id"])] = item
         if "error" in gap_res:
@@ -228,11 +272,15 @@ def _deterministic_agent_turn(
         lines.append("Applying your saved preference: **remote only**.")
 
     if wants_resume_match and resume is not None:
-        match_args: dict[str, Any] = {"user_id": user_id}
+        match_args: dict[str, Any] = {}
         if remote_filter is not None:
             match_args["remote"] = remote_filter
         if salary_filter is not None:
             match_args["salary_min"] = salary_filter
+        if india_or_remote_filter:
+            match_args["india_or_remote"] = True
+        if fresher_filter:
+            match_args["seniorities"] = fresher_filter
 
         m_res = execute_tool(db, "match_resume", match_args, user_id)
         traces.append(
@@ -384,18 +432,21 @@ def run_agent_chat(
                 )
             messages.append({"role": "user", "content": tool_results_blocks})
         else:
+            assistant_tool_calls: list[dict[str, Any]] = []
+            for tc in resp.tool_calls:
+                tc_payload: dict[str, Any] = {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
+                }
+                if tc.extra_content is not None:
+                    tc_payload["extra_content"] = tc.extra_content
+                assistant_tool_calls.append(tc_payload)
             messages.append(
                 {
                     "role": "assistant",
                     "content": resp.content or None,
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
-                        }
-                        for tc in resp.tool_calls
-                    ],
+                    "tool_calls": assistant_tool_calls,
                 }
             )
             for tc in resp.tool_calls:

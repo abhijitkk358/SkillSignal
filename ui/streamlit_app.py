@@ -219,7 +219,13 @@ with col_left:
     with fcol2:
         location_filter = st.text_input("Location contains", value="")
     with fcol3:
-        salary_floor = st.number_input("Min Salary ($)", min_value=0, value=0, step=10000)
+        salary_floor = st.number_input(
+            "Min Salary (Annual)",
+            min_value=0,
+            value=0,
+            step=50000,
+            help="Minimum annual salary in posting currency (e.g. INR for India roles, USD for US/Remote).",
+        )
 
     tcol1, tcol2 = st.columns(2)
     with tcol1:
@@ -262,7 +268,7 @@ with col_left:
             st.caption("No matches yet. Try widening filters or running ingestion.")
         for item in matches:
             with st.container(border=True):
-                top_a, top_b = st.columns([4, 1.3])
+                top_a, top_b = st.columns([3.5, 1.5])
                 with top_a:
                     st.markdown(f"**[{item['title']} — {item['company']}]({item['url']})**")
                     loc_str = "Remote" if item["remote"] else (item.get("location") or "Unspecified")
@@ -280,7 +286,7 @@ with col_left:
                         st.warning(f"One skill away: learn **{item['one_skill_away']}**")
                 with top_b:
                     b1, b2 = st.columns(2)
-                    if b1.button("👍", key=f"up_{item['job_id']}"):
+                    if b1.button("Like", key=f"up_{item['job_id']}", help="Thumbs up"):
                         api_request(
                             "POST",
                             "/feedback",
@@ -289,7 +295,7 @@ with col_left:
                         )
                         st.session_state.pop("latest_matches", None)
                         st.rerun()
-                    if b2.button("👎", key=f"down_{item['job_id']}"):
+                    if b2.button("Skip", key=f"down_{item['job_id']}", help="Thumbs down"):
                         api_request(
                             "POST",
                             "/feedback",
@@ -312,27 +318,45 @@ with col_right:
     for msg in st.session_state["chat_history"]:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
+            if msg.get("limited_mode"):
+                st.caption("Limited mode: using deterministic fallback planner (LLM unavailable or daily budget reached).")
+            if msg.get("tool_calls"):
+                with st.expander("Tool Calls & Memory"):
+                    st.json({"tool_calls": msg["tool_calls"], "memory": msg.get("memory", {})})
 
-    prompt = st.chat_input("Ask e.g. 'remote Python roles I'm one skill away from' or 'remote only'")
+    prompt = st.chat_input("Ask e.g. 'remote Python roles I'm one skill away from' or 'what skills do I have?'")
     if prompt:
         st.session_state["chat_history"].append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
 
+        history_payload = [
+            {"role": m["role"], "content": m["content"]}
+            for m in st.session_state["chat_history"][:-1]
+        ]
         resp = api_request(
             "POST",
             "/chat",
             headers=auth_headers,
             json={
                 "message": prompt,
-                "history": st.session_state["chat_history"][:-1],
+                "history": history_payload,
             },
         )
         if resp:
             answer = resp["answer"]
-            st.session_state["chat_history"].append({"role": "assistant", "content": answer})
+            msg_entry = {
+                "role": "assistant",
+                "content": answer,
+                "tool_calls": resp.get("tool_calls", []),
+                "memory": resp.get("memory", {}),
+                "limited_mode": bool(resp.get("limited_mode", False)),
+            }
+            st.session_state["chat_history"].append(msg_entry)
             with st.chat_message("assistant"):
                 st.markdown(answer)
-                if resp.get("tool_calls"):
+                if msg_entry["limited_mode"]:
+                    st.caption("Limited mode: using deterministic fallback planner (LLM unavailable or daily budget reached).")
+                if msg_entry["tool_calls"]:
                     with st.expander("Tool Calls & Memory"):
-                        st.json({"tool_calls": resp["tool_calls"], "memory": resp.get("memory", {})})
+                        st.json({"tool_calls": msg_entry["tool_calls"], "memory": msg_entry["memory"]})

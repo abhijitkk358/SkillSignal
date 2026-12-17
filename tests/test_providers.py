@@ -268,7 +268,6 @@ def test_tool_schemas_single_type_and_agent_chat_fallback_on_provider_error(monk
     from agent.agent import run_agent_chat
     from agent.tools import tool_save_preference
     from app.db import get_session_factory, init_db
-    from app.models import Base
 
     for schema in TOOL_SCHEMAS:
         props = schema["function"]["parameters"].get("properties", {})
@@ -300,3 +299,68 @@ def test_tool_schemas_single_type_and_agent_chat_fallback_on_provider_error(monk
         resp = run_agent_chat(db=db, user_id=1, message="find python jobs")
         assert resp.limited_mode is True
         assert resp.grounded is True
+
+
+def test_gemini_thought_signature_preserved_across_tool_turns(monkeypatch, tmp_path: Path):
+    from agent.agent import run_agent_chat
+    from app.db import get_session_factory, init_db
+    from app.models import Resume, User
+
+    _reset_env(
+        monkeypatch,
+        tmp_path,
+        LLM_PROVIDER="openai_compatible",
+        LLM_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai/",
+        LLM_MODEL="gemini-3.5-flash-lite",
+        LLM_API_KEY="gemini-key",
+        EMBEDDING_PROVIDER="local",
+        EMBEDDING_DIM="384",
+    )
+    init_db()
+
+    captured_messages: list[list[dict]] = []
+
+    class _FakeCompletions:
+        def create(self, **kwargs):
+            captured_messages.append(kwargs["messages"])
+            if len(captured_messages) == 1:
+                tc = SimpleNamespace(
+                    id="call_gem_1",
+                    type="function",
+                    function=SimpleNamespace(name="get_my_resume", arguments="{}"),
+                    extra_content={"google": {"thought_signature": "sig_token_abc"}},
+                )
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[tc]))]
+                )
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="You have 2 years of Python experience.", tool_calls=[]))]
+            )
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=_FakeCompletions())
+
+    monkeypatch.setattr(openai, "OpenAI", _FakeOpenAI)
+
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        u = User(name="gem-user")
+        db.add(u)
+        db.flush()
+        db.add(
+            Resume(
+                user_id=u.id,
+                raw_text="Python FastAPI 2 years experience",
+                parsed={"skills": ["python", "fastapi"], "years_experience": 2.0, "roles": ["Backend Engineer"], "preferred_locations": ["Remote"]},
+                embedding=[0.01] * 384,
+            )
+        )
+        db.commit()
+
+        resp = run_agent_chat(db=db, user_id=u.id, message="What is my experience level?")
+        assert resp.limited_mode is False
+        assert "2 years" in resp.answer
+        assert len(captured_messages) == 2
+        replayed_assistant = next(m for m in captured_messages[1] if m.get("role") == "assistant")
+        assert replayed_assistant["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": "sig_token_abc"}}

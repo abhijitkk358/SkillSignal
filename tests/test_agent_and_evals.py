@@ -94,6 +94,39 @@ def test_agent_memory_one_skill_away_and_groundedness(tmp_path: Path):
         assert r3["memory"].get("remote_only") is True
         assert "https://example.com/202" not in r3["answer"]
 
+        # Turn 4: resume questions use get_my_resume rather than returning a job list
+        r4 = client.post("/chat", headers=headers, json={"message": "What is my experience level?"}).json()
+        assert r4["tool_calls"][0]["tool"] == "get_my_resume"
+        assert "python" in r4["answer"].lower()
+        assert "https://example.com/" not in r4["answer"]
+
+        # Turn 5: greetings reply without spurious search_jobs
+        r5 = client.post("/chat", headers=headers, json={"message": "hello"}).json()
+        assert r5["tool_calls"] == []
+        assert "resume" in r5["answer"].lower()
+
+        # ToolCallTrace arguments must never expose internal user_id
+        for trace in r2["tool_calls"] + r3["tool_calls"] + r4["tool_calls"]:
+            assert "user_id" not in trace.get("arguments", {})
+
+
+def test_groundedness_eval_direct_script_invocation():
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parent.parent
+    env = {**os.environ, "LLM_PROVIDER": "mock", "LLM_API_KEY": ""}
+    proc = subprocess.run(
+        [sys.executable, str(root / "evals" / "groundedness_eval.py")],
+        cwd=str(root),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0
+    assert "SKIPPED:" in proc.stdout
+
 
 def test_eval_suite_runs_cleanly():
     os.environ["LLM_PROVIDER"] = "mock"

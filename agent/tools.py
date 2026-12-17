@@ -1,4 +1,4 @@
-"""Four agent tool functions and OpenAI-compatible JSON schemas."""
+"""Five agent tool functions and OpenAI-compatible JSON schemas."""
 
 from __future__ import annotations
 
@@ -29,6 +29,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "location": {"type": "string"},
                             "salary_min": {"type": "integer"},
                             "seniority": {"type": "string"},
+                            "seniorities": {
+                                "type": "string",
+                                "description": "Comma-separated seniority levels, e.g. 'intern,junior,mid'",
+                            },
+                            "india_or_remote": {
+                                "type": "boolean",
+                                "description": "Match jobs located in India or remote",
+                            },
                         },
                     },
                 },
@@ -47,6 +55,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "remote": {"type": "boolean", "description": "Optional remote filter from user memory or request"},
                     "location": {"type": "string"},
                     "salary_min": {"type": "integer"},
+                    "seniority": {"type": "string"},
+                    "seniorities": {
+                        "type": "string",
+                        "description": "Comma-separated seniority levels, e.g. 'intern,junior,mid'",
+                    },
+                    "india_or_remote": {
+                        "type": "boolean",
+                        "description": "Match jobs located in India or remote",
+                    },
                 },
                 "required": [],
             },
@@ -63,6 +80,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "job_id": {"type": "integer"},
                 },
                 "required": ["job_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_my_resume",
+            "description": "Read the authenticated user's latest uploaded resume skills, roles, years of experience, preferred locations, and text.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
             },
         },
     },
@@ -103,6 +132,16 @@ def _serialize_job(job: Job, score: float | None = None) -> dict[str, Any]:
     }
 
 
+def _parse_seniorities(raw: Any) -> list[str] | None:
+    if not raw:
+        return None
+    if isinstance(raw, list):
+        vals = [str(s).strip().lower() for s in raw if str(s).strip()]
+    else:
+        vals = [s.strip().lower() for s in str(raw).split(",") if s.strip()]
+    return vals or None
+
+
 def tool_search_jobs(db: Session, query: str, filters: dict[str, Any] | None = None, limit: int = 10) -> dict[str, Any]:
     f = filters or {}
     sf = SearchFilters(
@@ -110,6 +149,8 @@ def tool_search_jobs(db: Session, query: str, filters: dict[str, Any] | None = N
         location=f.get("location"),
         salary_min=f.get("salary_min"),
         seniority=f.get("seniority"),
+        seniorities=_parse_seniorities(f.get("seniorities")),
+        india_or_remote=bool(f.get("india_or_remote", False)),
     )
     candidates = hybrid_search(db=db, query=query, filters=sf, top_k=limit)
     jobs = [_serialize_job(c.job, c.search_score) for c in candidates]
@@ -122,8 +163,18 @@ def tool_match_resume(
     remote: bool | None = None,
     location: str | None = None,
     salary_min: int | None = None,
+    seniority: str | None = None,
+    seniorities: Any = None,
+    india_or_remote: bool = False,
 ) -> dict[str, Any]:
-    sf = SearchFilters(remote=remote, location=location, salary_min=salary_min)
+    sf = SearchFilters(
+        remote=remote,
+        location=location,
+        salary_min=salary_min,
+        seniority=seniority,
+        seniorities=_parse_seniorities(seniorities),
+        india_or_remote=bool(india_or_remote),
+    )
     try:
         ranked = match_user_resume(db=db, user_id=user_id, filters=sf, limit=10)
     except ValueError as exc:
@@ -131,6 +182,22 @@ def tool_match_resume(
     return {
         "matches": [m.model_dump() for m in ranked.matches],
         "one_skill_away_jobs": [m.model_dump() for m in ranked.one_skill_away_jobs],
+    }
+
+
+def tool_get_my_resume(db: Session, user_id: int) -> dict[str, Any]:
+    resume = db.execute(
+        select(Resume)
+        .where(Resume.user_id == user_id)
+        .order_by(Resume.created_at.desc(), Resume.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if resume is None:
+        return {"error": "No uploaded resume found for your session yet."}
+    return {
+        "resume_id": resume.id,
+        "parsed": dict(resume.parsed or {}),
+        "raw_text": (resume.raw_text or "")[:4000],
     }
 
 
@@ -209,7 +276,12 @@ def execute_tool(db: Session, name: str, arguments: dict[str, Any], default_user
             remote=arguments.get("remote"),
             location=arguments.get("location"),
             salary_min=arguments.get("salary_min"),
+            seniority=arguments.get("seniority"),
+            seniorities=arguments.get("seniorities"),
+            india_or_remote=bool(arguments.get("india_or_remote", False)),
         )
+    if name == "get_my_resume":
+        return tool_get_my_resume(db=db, user_id=default_user_id)
     if name == "skill_gap":
         return tool_skill_gap(
             db=db,
